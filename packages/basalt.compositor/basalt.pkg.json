@@ -1,0 +1,12 @@
+{
+  "id": "basalt.compositor",
+  "version": "0.1.1",
+  "kind": "service",
+  "profile": "zero-gc",
+  "service_tag": "UI.COMP",
+  "auto_start": true,
+  "project": "Basalt.Sip.Compositor.gsproj",
+  "output_exe": "COMP.EXE",
+  "capabilities": ["pci.display", "usb.hid"],
+  "requires": ["basalt.gpu-driver"]
+}

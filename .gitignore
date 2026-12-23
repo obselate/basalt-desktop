@@ -1,0 +1,16 @@
+bin/
+obj/
+dist/
+artifacts/
+out/
+*.bpkg
+*.nupkg
+*.snupkg
+*.key
+*.seed
+*.pem
+*.der
+.vs/
+.idea/
+*.user
+*.suo

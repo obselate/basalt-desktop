@@ -1,0 +1,968 @@
+using System;
+using Basalt.Sdk.Abi;
+
+namespace Basalt.Desktop.Sdk
+{
+    /// <summary>Deterministic integer fixed-point 2D UI canvas helpers with alpha-preserving Porter-Duff SrcOver blending for BGRA8888 surfaces.</summary>
+    public static unsafe class BasaltDesktopCanvas
+    {
+        /// <summary>Lightweight stack-allocated view of a 32-bit BGRA8888 pixel buffer backing managed arrays and mapped window VMOs.</summary>
+        private readonly struct PixelSurface
+        {
+            /// <summary>Pointer to pixel (0, 0).</summary>
+            internal readonly uint* BasePtr;
+
+            /// <summary>Surface width in pixels.</summary>
+            internal readonly uint Width;
+
+            /// <summary>Surface height in pixels.</summary>
+            internal readonly uint Height;
+
+            /// <summary>Row stride in 32-bit pixels.</summary>
+            internal readonly ulong StridePixels;
+
+            /// <summary>Initializes a new pixel surface view.</summary>
+            /// <param name="basePtr">Base pixel pointer.</param>
+            /// <param name="width">Surface width in pixels.</param>
+            /// <param name="height">Surface height in pixels.</param>
+            /// <param name="stridePixels">Row stride in pixels.</param>
+            internal PixelSurface(uint* basePtr, uint width, uint height, ulong stridePixels)
+            {
+                BasePtr = basePtr;
+                Width = width;
+                Height = height;
+                StridePixels = stridePixels;
+            }
+        }
+
+        /// <summary>Computes the pixel width of <paramref name="charCount"/> glyphs drawn with <see cref="DrawTextAa(uint[], uint, uint, int, int, string, uint, uint)"/>.</summary>
+        /// <param name="charCount">Number of characters to measure.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        /// <returns>Pixel advance width, or 0 when <paramref name="charCount"/> is non-positive.</returns>
+        public static uint MeasureTextWidth(int charCount, uint scale = 1U)
+        {
+            if (charCount <= 0)
+            {
+                return 0U;
+            }
+            uint effScale = scale >= 2U ? 2U : 1U;
+            return ((uint)charCount * BitmapFont5x7.CellAdvance * effScale) - effScale;
+        }
+
+        /// <summary>Computes the pixel width of <paramref name="text"/> drawn with <see cref="DrawTextAa(uint[], uint, uint, int, int, string, uint, uint)"/>.</summary>
+        /// <param name="text">ASCII text to measure.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        /// <returns>Pixel width, or 0 for null or empty text.</returns>
+        public static uint MeasureTextWidth(string text, uint scale = 1U)
+            => text == null ? 0U : MeasureTextWidth(text.Length, scale);
+
+        /// <summary>Blends straight-alpha <paramref name="srcBgra"/> over <paramref name="dstBgra"/> using alpha-preserving integer Porter-Duff SrcOver math.</summary>
+        /// <param name="dstBgra">Existing destination B8G8R8A8 pixel.</param>
+        /// <param name="srcBgra">Source B8G8R8A8 pixel.</param>
+        /// <returns>Composited straight-alpha B8G8R8A8 pixel preserving translucent destination alpha.</returns>
+        public static uint BlendSrcOver(uint dstBgra, uint srcBgra)
+        {
+            uint alpha = (srcBgra >> 24) & 0xFFU;
+            if (alpha == 0U)
+            {
+                return dstBgra;
+            }
+            if (alpha == 255U)
+            {
+                return 0xFF000000U | (srcBgra & 0x00FFFFFFU);
+            }
+            return BlendCoverage(dstBgra, srcBgra, alpha);
+        }
+
+        /// <summary>Blends <paramref name="srcBgra"/> over <paramref name="dstBgra"/> weighted by effective alpha coverage <paramref name="cov255"/> (0..255) while preserving destination alpha.</summary>
+        /// <param name="dstBgra">Existing destination B8G8R8A8 pixel.</param>
+        /// <param name="srcBgra">Source B8G8R8A8 color.</param>
+        /// <param name="cov255">Effective source coverage or alpha weight (0..255).</param>
+        /// <returns>Composited straight-alpha B8G8R8A8 pixel.</returns>
+        public static uint BlendCoverage(uint dstBgra, uint srcBgra, uint cov255)
+        {
+            if (cov255 == 0U)
+            {
+                return dstBgra;
+            }
+            if (cov255 >= 255U)
+            {
+                return 0xFF000000U | (srcBgra & 0x00FFFFFFU);
+            }
+            uint da = (dstBgra >> 24) & 0xFFU;
+            if (da == 0U)
+            {
+                return (cov255 << 24) | (srcBgra & 0x00FFFFFFU);
+            }
+            uint inv = 255U - cov255;
+            uint sb = srcBgra & 0xFFU;
+            uint sg = (srcBgra >> 8) & 0xFFU;
+            uint sr = (srcBgra >> 16) & 0xFFU;
+            uint db = dstBgra & 0xFFU;
+            uint dg = (dstBgra >> 8) & 0xFFU;
+            uint dr = (dstBgra >> 16) & 0xFFU;
+            if (da == 255U)
+            {
+                uint ob = ((sb * cov255) + (db * inv) + 127U) / 255U;
+                uint og = ((sg * cov255) + (dg * inv) + 127U) / 255U;
+                uint orR = ((sr * cov255) + (dr * inv) + 127U) / 255U;
+                return 0xFF000000U | (orR << 16) | (og << 8) | ob;
+            }
+            uint sW = cov255 * 255U;
+            uint dW = da * inv;
+            uint outA255 = sW + dW;
+            uint half = outA255 >> 1;
+            uint outB = ((sb * sW) + (db * dW) + half) / outA255;
+            uint outG = ((sg * sW) + (dg * dW) + half) / outA255;
+            uint outR = ((sr * sW) + (dr * dW) + half) / outA255;
+            uint outA = (outA255 + 127U) / 255U;
+            return (outA << 24) | (outR << 16) | (outG << 8) | outB;
+        }
+
+        /// <summary>Fills a clipped rectangle in a managed BGRA8888 pixel array with alpha-preserving SrcOver blending.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Rectangle left X coordinate.</param>
+        /// <param name="y">Rectangle top Y coordinate.</param>
+        /// <param name="w">Rectangle width in pixels.</param>
+        /// <param name="h">Rectangle height in pixels.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 fill color.</param>
+        public static void FillRect(uint[] pixels, uint surfaceWidth, uint surfaceHeight, int x, int y, uint w, uint h, uint colorBgra)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight))
+            {
+                return;
+            }
+            fixed (uint* ptr = pixels)
+            {
+                FillRectCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, w, h, colorBgra);
+            }
+        }
+
+        /// <summary>Fills a clipped rectangle in an owned <see cref="BasaltWindow"/> surface with alpha-preserving SrcOver blending.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Rectangle left X coordinate.</param>
+        /// <param name="y">Rectangle top Y coordinate.</param>
+        /// <param name="w">Rectangle width in pixels.</param>
+        /// <param name="h">Rectangle height in pixels.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 fill color.</param>
+        public static void FillRect(BasaltWindow window, int x, int y, uint w, uint h, uint colorBgra)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface))
+            {
+                return;
+            }
+            FillRectCore(surface, x, y, w, h, colorBgra);
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Draws an anti-aliased SDF rounded rectangle with optional inner border into a managed BGRA8888 pixel array.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Rectangle left X coordinate.</param>
+        /// <param name="y">Rectangle top Y coordinate.</param>
+        /// <param name="w">Rectangle width in pixels.</param>
+        /// <param name="h">Rectangle height in pixels.</param>
+        /// <param name="radiusPx">Uniform corner radius in pixels.</param>
+        /// <param name="borderPx">Inner border thickness in pixels (0 for fill only).</param>
+        /// <param name="fillBgra">32-bit B8G8R8A8 interior fill color.</param>
+        /// <param name="borderBgra">32-bit B8G8R8A8 border stroke color.</param>
+        public static void FillRoundedRect(
+            uint[] pixels,
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            uint radiusPx,
+            uint borderPx,
+            uint fillBgra,
+            uint borderBgra)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight))
+            {
+                return;
+            }
+            fixed (uint* ptr = pixels)
+            {
+                FillRoundedRectCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, w, h, radiusPx, borderPx, fillBgra, borderBgra);
+            }
+        }
+
+        /// <summary>Draws an anti-aliased SDF rounded rectangle with optional inner border into an owned <see cref="BasaltWindow"/> surface.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Rectangle left X coordinate.</param>
+        /// <param name="y">Rectangle top Y coordinate.</param>
+        /// <param name="w">Rectangle width in pixels.</param>
+        /// <param name="h">Rectangle height in pixels.</param>
+        /// <param name="radiusPx">Uniform corner radius in pixels.</param>
+        /// <param name="borderPx">Inner border thickness in pixels (0 for fill only).</param>
+        /// <param name="fillBgra">32-bit B8G8R8A8 interior fill color.</param>
+        /// <param name="borderBgra">32-bit B8G8R8A8 border stroke color.</param>
+        public static void FillRoundedRect(
+            BasaltWindow window,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            uint radiusPx,
+            uint borderPx,
+            uint fillBgra,
+            uint borderBgra)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface))
+            {
+                return;
+            }
+            FillRoundedRectCore(surface, x, y, w, h, radiusPx, borderPx, fillBgra, borderBgra);
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Draws a vertical or horizontal linear gradient rectangle into a managed BGRA8888 pixel array.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Rectangle left X coordinate.</param>
+        /// <param name="y">Rectangle top Y coordinate.</param>
+        /// <param name="w">Rectangle width in pixels.</param>
+        /// <param name="h">Rectangle height in pixels.</param>
+        /// <param name="startBgra">Start edge B8G8R8A8 color (top or left).</param>
+        /// <param name="endBgra">End edge B8G8R8A8 color (bottom or right).</param>
+        /// <param name="horizontal">True for left-to-right gradient, false for top-to-bottom.</param>
+        public static void FillLinearGradientRect(
+            uint[] pixels,
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            uint startBgra,
+            uint endBgra,
+            bool horizontal = false)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight))
+            {
+                return;
+            }
+            fixed (uint* ptr = pixels)
+            {
+                FillLinearGradientRectCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, w, h, startBgra, endBgra, horizontal);
+            }
+        }
+
+        /// <summary>Draws a vertical or horizontal linear gradient rectangle into an owned <see cref="BasaltWindow"/> surface.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Rectangle left X coordinate.</param>
+        /// <param name="y">Rectangle top Y coordinate.</param>
+        /// <param name="w">Rectangle width in pixels.</param>
+        /// <param name="h">Rectangle height in pixels.</param>
+        /// <param name="startBgra">Start edge B8G8R8A8 color (top or left).</param>
+        /// <param name="endBgra">End edge B8G8R8A8 color (bottom or right).</param>
+        /// <param name="horizontal">True for left-to-right gradient, false for top-to-bottom.</param>
+        public static void FillLinearGradientRect(
+            BasaltWindow window,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            uint startBgra,
+            uint endBgra,
+            bool horizontal = false)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface))
+            {
+                return;
+            }
+            FillLinearGradientRectCore(surface, x, y, w, h, startBgra, endBgra, horizontal);
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Draws anti-aliased ASCII text using the complete 5x7 glyph set into a managed BGRA8888 pixel array.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="text">ASCII text to render.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextAa(
+            uint[] pixels,
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            string text,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight) || text == null || text.Length == 0)
+            {
+                return;
+            }
+            fixed (uint* ptr = pixels)
+            {
+                DrawTextStringCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, text, colorBgra, scale);
+            }
+        }
+
+        /// <summary>Draws anti-aliased ASCII text from a byte buffer slice into a managed BGRA8888 pixel array without allocating strings.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="ascii">Source ASCII byte buffer.</param>
+        /// <param name="offset">Starting byte index inside <paramref name="ascii"/>.</param>
+        /// <param name="length">Number of ASCII bytes to render.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextAa(
+            uint[] pixels,
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            byte[] ascii,
+            int offset,
+            int length,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight) || ascii == null || offset < 0 || length <= 0 || offset >= ascii.Length)
+            {
+                return;
+            }
+            int avail = ascii.Length - offset;
+            int count = length < avail ? length : avail;
+            fixed (uint* ptr = pixels)
+            fixed (byte* bPtr = &ascii[offset])
+            {
+                DrawTextSpanCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, new ReadOnlySpan<byte>(bPtr, count), colorBgra, scale);
+            }
+        }
+
+        /// <summary>Draws anti-aliased ASCII text from a read-only byte span into a managed BGRA8888 pixel array without allocating strings.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="ascii">Source ASCII byte span.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextAa(
+            uint[] pixels,
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            ReadOnlySpan<byte> ascii,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight) || ascii.Length == 0)
+            {
+                return;
+            }
+            fixed (uint* ptr = pixels)
+            {
+                DrawTextSpanCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, ascii, colorBgra, scale);
+            }
+        }
+
+        /// <summary>Draws anti-aliased ASCII text using the complete 5x7 glyph set into an owned <see cref="BasaltWindow"/> surface.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="text">ASCII text to render.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextAa(
+            BasaltWindow window,
+            int x,
+            int y,
+            string text,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface) || text == null || text.Length == 0)
+            {
+                return;
+            }
+            DrawTextStringCore(surface, x, y, text, colorBgra, scale);
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Draws anti-aliased ASCII text from a byte buffer slice into an owned <see cref="BasaltWindow"/> surface without allocating strings.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="ascii">Source ASCII byte buffer.</param>
+        /// <param name="offset">Starting byte index inside <paramref name="ascii"/>.</param>
+        /// <param name="length">Number of ASCII bytes to render.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextAa(
+            BasaltWindow window,
+            int x,
+            int y,
+            byte[] ascii,
+            int offset,
+            int length,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface) || ascii == null || offset < 0 || length <= 0 || offset >= ascii.Length)
+            {
+                return;
+            }
+            int avail = ascii.Length - offset;
+            int count = length < avail ? length : avail;
+            fixed (byte* bPtr = &ascii[offset])
+            {
+                DrawTextSpanCore(surface, x, y, new ReadOnlySpan<byte>(bPtr, count), colorBgra, scale);
+            }
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Draws anti-aliased ASCII text from a read-only byte span into an owned <see cref="BasaltWindow"/> surface without allocating strings.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="ascii">Source ASCII byte span.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextAa(
+            BasaltWindow window,
+            int x,
+            int y,
+            ReadOnlySpan<byte> ascii,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface) || ascii.Length == 0)
+            {
+                return;
+            }
+            DrawTextSpanCore(surface, x, y, ascii, colorBgra, scale);
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Validates that a managed pixel array matches the requested surface dimensions.</summary>
+        /// <param name="pixels">Pixel buffer array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <returns>True when the buffer can safely back the surface.</returns>
+        private static bool IsValidArraySurface(uint[] pixels, uint surfaceWidth, uint surfaceHeight)
+            => pixels != null && surfaceWidth != 0U && surfaceHeight != 0U && (ulong)pixels.Length >= ((ulong)surfaceWidth * (ulong)surfaceHeight);
+
+        /// <summary>Builds a <see cref="PixelSurface"/> view over an owned writable <see cref="BasaltWindow"/> swapchain.</summary>
+        /// <param name="window">Target window.</param>
+        /// <param name="surface">Receives the surface view on success.</param>
+        /// <returns>True when the window holds a valid mapped pixel surface.</returns>
+        private static bool TryGetWindowSurface(BasaltWindow window, out PixelSurface surface)
+        {
+            surface = default;
+            if (window == null || window.PixelBufferAddress == 0UL || window.Width == 0U || window.Height == 0U || (window.StrideBytes & 3U) != 0U)
+            {
+                return false;
+            }
+            surface = new PixelSurface((uint*)window.PixelBufferAddress, window.Width, window.Height, (ulong)(window.StrideBytes >> 2));
+            return true;
+        }
+
+        /// <summary>Fills a clipped rectangle in <paramref name="surface"/> using alpha-preserving SrcOver blending.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Left X coordinate.</param>
+        /// <param name="y">Top Y coordinate.</param>
+        /// <param name="w">Width in pixels.</param>
+        /// <param name="h">Height in pixels.</param>
+        /// <param name="colorBgra">Fill color.</param>
+        private static void FillRectCore(PixelSurface surface, int x, int y, uint w, uint h, uint colorBgra)
+        {
+            uint alpha = (colorBgra >> 24) & 0xFFU;
+            if (alpha == 0U || w == 0U || h == 0U)
+            {
+                return;
+            }
+            if (!ComputeClipBounds(surface.Width, surface.Height, x, y, w, h, out uint x0, out uint y0, out uint x1, out uint y1))
+            {
+                return;
+            }
+            if (alpha == 255U)
+            {
+                uint opaqueColor = 0xFF000000U | (colorBgra & 0x00FFFFFFU);
+                for (uint py = y0; py < y1; py++)
+                {
+                    uint* row = surface.BasePtr + ((ulong)py * surface.StridePixels);
+                    for (uint px = x0; px < x1; px++)
+                    {
+                        row[px] = opaqueColor;
+                    }
+                }
+                return;
+            }
+            for (uint py = y0; py < y1; py++)
+            {
+                uint* row = surface.BasePtr + ((ulong)py * surface.StridePixels);
+                for (uint px = x0; px < x1; px++)
+                {
+                    row[px] = BlendCoverage(row[px], colorBgra, alpha);
+                }
+            }
+        }
+
+        /// <summary>Rasterizes an anti-aliased SDF rounded rectangle into <paramref name="surface"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Left X coordinate.</param>
+        /// <param name="y">Top Y coordinate.</param>
+        /// <param name="w">Width in pixels.</param>
+        /// <param name="h">Height in pixels.</param>
+        /// <param name="radiusPx">Uniform corner radius in pixels.</param>
+        /// <param name="borderPx">Inner border thickness in pixels.</param>
+        /// <param name="fillBgra">Fill color.</param>
+        /// <param name="borderBgra">Border color.</param>
+        private static void FillRoundedRectCore(
+            PixelSurface surface,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            uint radiusPx,
+            uint borderPx,
+            uint fillBgra,
+            uint borderBgra)
+        {
+            if (w == 0U || h == 0U)
+            {
+                return;
+            }
+            if (!ComputeClipBounds(surface.Width, surface.Height, x, y, w, h, out uint x0, out uint y0, out uint x1, out uint y1))
+            {
+                return;
+            }
+            uint maxR = w < h ? (w / 2U) : (h / 2U);
+            uint r = radiusPx > maxR ? maxR : radiusPx;
+            uint bPx = borderPx > maxR ? maxR : borderPx;
+            uint fillA = (fillBgra >> 24) & 0xFFU;
+            uint borderA = (borderBgra >> 24) & 0xFFU;
+            if (fillA == 0U && (bPx == 0U || borderA == 0U))
+            {
+                return;
+            }
+
+            long rFixed = (long)r * 256L;
+            long innerRFixed = r > bPx ? (long)(r - bPx) * 256L : 0L;
+            long bFixed = (long)bPx * 256L;
+
+            for (uint py = y0; py < y1; py++)
+            {
+                uint* row = surface.BasePtr + ((ulong)py * surface.StridePixels);
+                long ly = (((long)py - (long)y) * 256L) + 128L;
+                long dyFromBot = ((long)h * 256L) - ly;
+                long edgeY = ly < dyFromBot ? ly : dyFromBot;
+                for (uint px = x0; px < x1; px++)
+                {
+                    long lx = (((long)px - (long)x) * 256L) + 128L;
+                    long dxFromRight = ((long)w * 256L) - lx;
+                    long edgeX = lx < dxFromRight ? lx : dxFromRight;
+
+                    long outerDist = EvalRoundedRectSdf(edgeX, edgeY, rFixed);
+                    uint outerCov = SdfCoverage255(outerDist);
+                    if (outerCov == 0U)
+                    {
+                        continue;
+                    }
+                    row[px] = EvalRoundedRectPixel(row[px], edgeX, edgeY, outerCov, bPx, bFixed, innerRFixed, fillBgra, fillA, borderBgra, borderA);
+                }
+            }
+        }
+
+        /// <summary>Rasterizes a vertical or horizontal linear gradient rectangle into <paramref name="surface"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Left X coordinate.</param>
+        /// <param name="y">Top Y coordinate.</param>
+        /// <param name="w">Width in pixels.</param>
+        /// <param name="h">Height in pixels.</param>
+        /// <param name="startBgra">Start edge color.</param>
+        /// <param name="endBgra">End edge color.</param>
+        /// <param name="horizontal">True for horizontal interpolation, false for vertical.</param>
+        private static void FillLinearGradientRectCore(
+            PixelSurface surface,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            uint startBgra,
+            uint endBgra,
+            bool horizontal)
+        {
+            if (w == 0U || h == 0U)
+            {
+                return;
+            }
+            if (!ComputeClipBounds(surface.Width, surface.Height, x, y, w, h, out uint x0, out uint y0, out uint x1, out uint y1))
+            {
+                return;
+            }
+            uint denom = horizontal ? (w > 1U ? w - 1U : 1U) : (h > 1U ? h - 1U : 1U);
+            bool opaque = ((startBgra >> 24) == 0xFFU) && ((endBgra >> 24) == 0xFFU);
+
+            for (uint py = y0; py < y1; py++)
+            {
+                uint* row = surface.BasePtr + ((ulong)py * surface.StridePixels);
+                if (!horizontal && opaque)
+                {
+                    uint rowColor = LerpBgra(startBgra, endBgra, (uint)((long)py - (long)y), denom);
+                    for (uint px = x0; px < x1; px++)
+                    {
+                        row[px] = rowColor;
+                    }
+                    continue;
+                }
+                uint vColor = horizontal ? 0U : LerpBgra(startBgra, endBgra, (uint)((long)py - (long)y), denom);
+                for (uint px = x0; px < x1; px++)
+                {
+                    uint col = horizontal ? LerpBgra(startBgra, endBgra, (uint)((long)px - (long)x), denom) : vColor;
+                    row[px] = opaque ? col : BlendSrcOver(row[px], col);
+                }
+            }
+        }
+
+        /// <summary>Draws anti-aliased ASCII text from a string into <paramref name="surface"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Starting X coordinate.</param>
+        /// <param name="y">Top Y coordinate.</param>
+        /// <param name="text">Source string.</param>
+        /// <param name="colorBgra">Foreground color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        private static void DrawTextStringCore(PixelSurface surface, int x, int y, string text, uint colorBgra, uint scale)
+        {
+            uint colorA = (colorBgra >> 24) & 0xFFU;
+            if (colorA == 0U)
+            {
+                return;
+            }
+            uint effScale = scale >= 2U ? 2U : 1U;
+            int advance = (int)(BitmapFont5x7.CellAdvance * effScale);
+            int cursorX = x;
+            for (int i = 0; i < text.Length; i++)
+            {
+                ulong bits = BitmapFont5x7.GetGlyphBits(text[i]);
+                if (bits != 0UL)
+                {
+                    RasterizeGlyph(surface, cursorX, y, bits, colorBgra, colorA, effScale);
+                }
+                cursorX += advance;
+            }
+        }
+
+        /// <summary>Draws anti-aliased ASCII text from a byte span into <paramref name="surface"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Starting X coordinate.</param>
+        /// <param name="y">Top Y coordinate.</param>
+        /// <param name="ascii">Source ASCII bytes.</param>
+        /// <param name="colorBgra">Foreground color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        private static void DrawTextSpanCore(PixelSurface surface, int x, int y, ReadOnlySpan<byte> ascii, uint colorBgra, uint scale)
+        {
+            uint colorA = (colorBgra >> 24) & 0xFFU;
+            if (colorA == 0U)
+            {
+                return;
+            }
+            uint effScale = scale >= 2U ? 2U : 1U;
+            int advance = (int)(BitmapFont5x7.CellAdvance * effScale);
+            int cursorX = x;
+            for (int i = 0; i < ascii.Length; i++)
+            {
+                ulong bits = BitmapFont5x7.GetGlyphBits((char)ascii[i]);
+                if (bits != 0UL)
+                {
+                    RasterizeGlyph(surface, cursorX, y, bits, colorBgra, colorA, effScale);
+                }
+                cursorX += advance;
+            }
+        }
+
+        /// <summary>Rasterizes one smoothed 5x7 glyph into <paramref name="surface"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="gx">Glyph left X coordinate.</param>
+        /// <param name="gy">Glyph top Y coordinate.</param>
+        /// <param name="bits">35-bit 5x7 glyph bitmap.</param>
+        /// <param name="colorBgra">Foreground text color.</param>
+        /// <param name="colorA">Foreground alpha channel (0..255).</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        private static void RasterizeGlyph(PixelSurface surface, int gx, int gy, ulong bits, uint colorBgra, uint colorA, uint scale)
+        {
+            for (uint row = 0U; row < BitmapFont5x7.GlyphHeight; row++)
+            {
+                for (uint col = 0U; col < BitmapFont5x7.GlyphWidth; col++)
+                {
+                    EvalGlyphSubpixels(bits, col, row, scale, out uint c00, out uint c10, out uint c01, out uint c11);
+                    if (scale == 1U)
+                    {
+                        if (c00 > 0U)
+                        {
+                            BlendSurfacePixel(surface, gx + (int)col, gy + (int)row, colorBgra, ((c00 * colorA) + 127U) / 255U);
+                        }
+                    }
+                    else
+                    {
+                        int bx = gx + (int)(col * 2U);
+                        int by = gy + (int)(row * 2U);
+                        if (c00 > 0U)
+                        {
+                            BlendSurfacePixel(surface, bx, by, colorBgra, ((c00 * colorA) + 127U) / 255U);
+                        }
+                        if (c10 > 0U)
+                        {
+                            BlendSurfacePixel(surface, bx + 1, by, colorBgra, ((c10 * colorA) + 127U) / 255U);
+                        }
+                        if (c01 > 0U)
+                        {
+                            BlendSurfacePixel(surface, bx, by + 1, colorBgra, ((c01 * colorA) + 127U) / 255U);
+                        }
+                        if (c11 > 0U)
+                        {
+                            BlendSurfacePixel(surface, bx + 1, by + 1, colorBgra, ((c11 * colorA) + 127U) / 255U);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>Computes diagonal-smoothed anti-aliased subpixel coverage values for one 5x7 glyph cell.</summary>
+        /// <param name="bits">35-bit 5x7 glyph bitmap.</param>
+        /// <param name="col">Cell column (0..4).</param>
+        /// <param name="row">Cell row (0..6).</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        /// <param name="c00">Top-left (or 1x cell) coverage (0..255).</param>
+        /// <param name="c10">Top-right 2x subpixel coverage (0..255).</param>
+        /// <param name="c01">Bottom-left 2x subpixel coverage (0..255).</param>
+        /// <param name="c11">Bottom-right 2x subpixel coverage (0..255).</param>
+        private static void EvalGlyphSubpixels(
+            ulong bits,
+            uint col,
+            uint row,
+            uint scale,
+            out uint c00,
+            out uint c10,
+            out uint c01,
+            out uint c11)
+        {
+            bool on = BitmapFont5x7.SampleBit(bits, col, row);
+            bool up = row > 0U && BitmapFont5x7.SampleBit(bits, col, row - 1U);
+            bool dn = row < 6U && BitmapFont5x7.SampleBit(bits, col, row + 1U);
+            bool lt = col > 0U && BitmapFont5x7.SampleBit(bits, col - 1U, row);
+            bool rt = col < 4U && BitmapFont5x7.SampleBit(bits, col + 1U, row);
+
+            if (scale == 1U)
+            {
+                c00 = on ? 248U : ((up && lt) || (up && rt) || (dn && lt) || (dn && rt) ? 96U : 0U);
+                c10 = 0U;
+                c01 = 0U;
+                c11 = 0U;
+                return;
+            }
+            c00 = on ? (up || lt ? 255U : 228U) : (up && lt ? 148U : 0U);
+            c10 = on ? (up || rt ? 255U : 228U) : (up && rt ? 148U : 0U);
+            c01 = on ? (dn || lt ? 255U : 228U) : (dn && lt ? 148U : 0U);
+            c11 = on ? (dn || rt ? 255U : 228U) : (dn && rt ? 148U : 0U);
+        }
+
+        /// <summary>Blends a single pixel into <paramref name="surface"/> when coordinates lie inside bounds.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="px">Target X coordinate.</param>
+        /// <param name="py">Target Y coordinate.</param>
+        /// <param name="colorBgra">Foreground color.</param>
+        /// <param name="cov255">Effective coverage (0..255).</param>
+        private static void BlendSurfacePixel(PixelSurface surface, int px, int py, uint colorBgra, uint cov255)
+        {
+            if (px < 0 || py < 0 || (uint)px >= surface.Width || (uint)py >= surface.Height)
+            {
+                return;
+            }
+            uint* cell = surface.BasePtr + ((ulong)(uint)py * surface.StridePixels) + (uint)px;
+            *cell = BlendCoverage(*cell, colorBgra, cov255);
+        }
+
+        /// <summary>Clips signed rectangle (<paramref name="x"/>, <paramref name="y"/>, <paramref name="w"/>, <paramref name="h"/>) to surface bounds.</summary>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Signed left X coordinate.</param>
+        /// <param name="y">Signed top Y coordinate.</param>
+        /// <param name="w">Width in pixels.</param>
+        /// <param name="h">Height in pixels.</param>
+        /// <param name="x0">Receives inclusive clipped left X.</param>
+        /// <param name="y0">Receives inclusive clipped top Y.</param>
+        /// <param name="x1">Receives exclusive clipped right X.</param>
+        /// <param name="y1">Receives exclusive clipped bottom Y.</param>
+        /// <returns>True when the clipped intersection is non-empty.</returns>
+        private static bool ComputeClipBounds(
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            uint w,
+            uint h,
+            out uint x0,
+            out uint y0,
+            out uint x1,
+            out uint y1)
+        {
+            long lx0 = x > 0 ? (long)x : 0L;
+            long ly0 = y > 0 ? (long)y : 0L;
+            long lx1 = (long)x + (long)w;
+            long ly1 = (long)y + (long)h;
+            if (lx1 > (long)surfaceWidth)
+            {
+                lx1 = (long)surfaceWidth;
+            }
+            if (ly1 > (long)surfaceHeight)
+            {
+                ly1 = (long)surfaceHeight;
+            }
+            if (lx0 >= lx1 || ly0 >= ly1)
+            {
+                x0 = 0U;
+                y0 = 0U;
+                x1 = 0U;
+                y1 = 0U;
+                return false;
+            }
+            x0 = (uint)lx0;
+            y0 = (uint)ly0;
+            x1 = (uint)lx1;
+            y1 = (uint)ly1;
+            return true;
+        }
+
+        /// <summary>Evaluates the 8.8 fixed-point signed distance for a pixel relative to a rounded rectangle corner.</summary>
+        /// <param name="edgeX">Distance from nearest vertical edge in 8.8 fixed-point pixels.</param>
+        /// <param name="edgeY">Distance from nearest horizontal edge in 8.8 fixed-point pixels.</param>
+        /// <param name="rFixed">Corner radius in 8.8 fixed-point pixels.</param>
+        /// <returns>Signed distance in 8.8 fixed-point pixels (negative inside, positive outside).</returns>
+        private static long EvalRoundedRectSdf(long edgeX, long edgeY, long rFixed)
+        {
+            if (rFixed > 0L && edgeX < rFixed && edgeY < rFixed)
+            {
+                long dx = rFixed - edgeX;
+                long dy = rFixed - edgeY;
+                long dist = (long)ISqrt64((ulong)((dx * dx) + (dy * dy)));
+                return dist - rFixed;
+            }
+            return edgeX < edgeY ? -edgeX : -edgeY;
+        }
+
+        /// <summary>Maps an 8.8 fixed-point signed distance to an anti-aliased coverage value in 0..255.</summary>
+        /// <param name="sdfFixed">Signed distance in 8.8 fixed-point pixels.</param>
+        /// <returns>Coverage weight in 0..255.</returns>
+        private static uint SdfCoverage255(long sdfFixed)
+        {
+            if (sdfFixed <= -128L)
+            {
+                return 255U;
+            }
+            if (sdfFixed >= 128L)
+            {
+                return 0U;
+            }
+            long c = ((128L - sdfFixed) * 255L) / 256L;
+            if (c < 0L)
+            {
+                return 0U;
+            }
+            return c > 255L ? 255U : (uint)c;
+        }
+
+        /// <summary>Evaluates the final composited pixel for an anti-aliased rounded rectangle with optional border.</summary>
+        /// <param name="dst">Existing destination pixel.</param>
+        /// <param name="edgeX">Distance from nearest vertical edge in 8.8 fixed-point.</param>
+        /// <param name="edgeY">Distance from nearest horizontal edge in 8.8 fixed-point.</param>
+        /// <param name="outerCov">Outer shape AA coverage (0..255).</param>
+        /// <param name="bPx">Border width in pixels.</param>
+        /// <param name="bFixed">Border width in 8.8 fixed-point.</param>
+        /// <param name="innerRFixed">Inner corner radius in 8.8 fixed-point.</param>
+        /// <param name="fillBgra">Fill color.</param>
+        /// <param name="fillA">Fill alpha (0..255).</param>
+        /// <param name="borderBgra">Border color.</param>
+        /// <param name="borderA">Border alpha (0..255).</param>
+        /// <returns>Blended destination pixel.</returns>
+        private static uint EvalRoundedRectPixel(
+            uint dst,
+            long edgeX,
+            long edgeY,
+            uint outerCov,
+            uint bPx,
+            long bFixed,
+            long innerRFixed,
+            uint fillBgra,
+            uint fillA,
+            uint borderBgra,
+            uint borderA)
+        {
+            if (bPx == 0U || borderA == 0U)
+            {
+                uint cov = ((outerCov * fillA) + 127U) / 255U;
+                return BlendCoverage(dst, fillBgra, cov);
+            }
+            long innerDist = EvalRoundedRectSdf(edgeX - bFixed, edgeY - bFixed, innerRFixed);
+            uint innerCov = SdfCoverage255(innerDist);
+            uint result = dst;
+            if (innerCov > 0U && fillA > 0U)
+            {
+                uint fCov = ((innerCov * fillA) + 127U) / 255U;
+                result = BlendCoverage(result, fillBgra, fCov);
+            }
+            uint borderWeight = outerCov > innerCov ? (outerCov - innerCov) : 0U;
+            if (borderWeight > 0U)
+            {
+                uint bCov = ((borderWeight * borderA) + 127U) / 255U;
+                result = BlendCoverage(result, borderBgra, bCov);
+            }
+            return result;
+        }
+
+        /// <summary>Linearly interpolates two BGRA8888 colors at integer fraction <paramref name="num"/>/<paramref name="denom"/>.</summary>
+        /// <param name="c0">Start color.</param>
+        /// <param name="c1">End color.</param>
+        /// <param name="num">Numerator in 0..<paramref name="denom"/>.</param>
+        /// <param name="denom">Positive denominator.</param>
+        /// <returns>Interpolated B8G8R8A8 color.</returns>
+        private static uint LerpBgra(uint c0, uint c1, uint num, uint denom)
+        {
+            uint t = num > denom ? denom : num;
+            uint inv = denom - t;
+            uint b = (((c0 & 0xFFU) * inv) + ((c1 & 0xFFU) * t) + (denom / 2U)) / denom;
+            uint g = ((((c0 >> 8) & 0xFFU) * inv) + (((c1 >> 8) & 0xFFU) * t) + (denom / 2U)) / denom;
+            uint r = ((((c0 >> 16) & 0xFFU) * inv) + (((c1 >> 16) & 0xFFU) * t) + (denom / 2U)) / denom;
+            uint a = ((((c0 >> 24) & 0xFFU) * inv) + (((c1 >> 24) & 0xFFU) * t) + (denom / 2U)) / denom;
+            return (a << 24) | (r << 16) | (g << 8) | b;
+        }
+
+        /// <summary>Computes the floor integer square root of a 64-bit unsigned integer.</summary>
+        /// <param name="n">Non-negative 64-bit integer.</param>
+        /// <returns>Floor square root of <paramref name="n"/>.</returns>
+        private static ulong ISqrt64(ulong n)
+        {
+            if (n < 2UL)
+            {
+                return n;
+            }
+            ulong x = n;
+            ulong y = (x + 1UL) >> 1;
+            while (y < x)
+            {
+                x = y;
+                y = (x + (n / x)) >> 1;
+            }
+            return x;
+        }
+    }
+}

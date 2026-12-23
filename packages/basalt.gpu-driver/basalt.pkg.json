@@ -1,0 +1,11 @@
+{
+  "id": "basalt.gpu-driver",
+  "version": "0.1.1",
+  "kind": "service",
+  "profile": "zero-gc",
+  "service_tag": "GPU.VK",
+  "auto_start": true,
+  "project": "Basalt.Sip.GpuDriver.gsproj",
+  "output_exe": "GPUDRV.EXE",
+  "capabilities": ["pci.display"]
+}

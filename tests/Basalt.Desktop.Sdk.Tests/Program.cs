@@ -1,0 +1,384 @@
+using System;
+using System.Reflection;
+using System.Text;
+using Basalt.Desktop.Sdk;
+using Basalt.Sdk;
+using Basalt.Sdk.Abi;
+using Basalt.Sip.Common;
+
+namespace Basalt.Desktop.Sdk.Tests
+{
+    /// <summary>Host unit test runner verifying `Basalt.Desktop.Sdk` protocol codecs, wire models, API privilege split, timeout math, alpha-preserving canvas blending, and complete 5x7 ASCII font coverage.</summary>
+    internal static class Program
+    {
+        /// <summary>Executes all host verification checks for `Basalt.Desktop.Sdk`.</summary>
+        /// <returns>Zero when all checks pass, or 1 on failure.</returns>
+        internal static int Main()
+        {
+            try
+            {
+                VerifyProtocolAndPacketWriters();
+                VerifyEventRingAndFnv1a();
+                VerifyDesktopWireAndModels();
+                VerifyPrivilegeApiSplit();
+                VerifyCanvasAlphaBlendingAndShapes();
+                VerifyCompleteAsciiFontAndText();
+                Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[FAIL] {ex.Message}");
+                return 1;
+            }
+        }
+
+        /// <summary>Verifies protocol constants, absence of production test backdoors, and exact encoding of all 16 GPU command packets.</summary>
+        private static unsafe void VerifyProtocolAndPacketWriters()
+        {
+            Type proto = typeof(VulkanCapsuleProtocol);
+            Assert(proto.GetField("ShellOpVerifyDesktopV1") == null, "Production protocol must not expose ShellOpVerifyDesktopV1");
+            Assert(proto.GetField("VkOpInjectCrashForTest") == null, "Production protocol must not expose VkOpInjectCrashForTest");
+            Assert(proto.GetField("CompOpSimulateDisplayTopology") == null, "Production protocol must not expose CompOpSimulateDisplayTopology");
+
+            Assert(VulkanCapsuleProtocol.ServiceTagGpuVk == ServiceTags.GpuVulkan, "ServiceTagGpuVk mismatch");
+            Assert(VulkanCapsuleProtocol.ServiceTagUiComp == ServiceTags.UiComp, "ServiceTagUiComp mismatch");
+            Assert(VulkanCapsuleProtocol.ServiceTagUiShell == ServiceTags.UiShell, "ServiceTagUiShell mismatch");
+            Assert(VulkanCapsuleProtocol.VkFormatB8G8R8A8Unorm == 44U && VulkanCapsuleProtocol.VkFormatR8Unorm == 9U, "Vulkan format constants mismatch");
+            Assert(VulkanCapsuleProtocol.CompOpQueryPacingStats == 7U && VulkanCapsuleProtocol.VkOpQueryVendorGpu == 9U, "Telemetry opcode mismatch");
+
+            ulong pair = VulkanCapsuleProtocol.PackU32Pair(0x12345678U, 0x9ABCDEF0U);
+            Assert(VulkanCapsuleProtocol.UnpackLowU32(pair) == 0x12345678U && VulkanCapsuleProtocol.UnpackHighU32(pair) == 0x9ABCDEF0U, "PackU32Pair round-trip failed");
+
+            uint metaFlags = VulkanCapsuleProtocol.WindowMetaFlagAttention |
+                             VulkanCapsuleProtocol.WindowMetaFlagAlwaysOnTop |
+                             VulkanCapsuleProtocol.WindowMetaFlagMinimized |
+                             VulkanCapsuleProtocol.WindowMetaFlagDisplaced |
+                             VulkanCapsuleProtocol.WindowMetaFlagFocused;
+            uint packedMeta = VulkanCapsuleProtocol.PackWindowStateMeta(VulkanCapsuleProtocol.WindowStateSnapBottomRight, 9U, metaFlags);
+            Assert(VulkanCapsuleProtocol.UnpackWindowState(packedMeta) == VulkanCapsuleProtocol.WindowStateSnapBottomRight, "WindowState unpack mismatch");
+            Assert(VulkanCapsuleProtocol.UnpackWindowPin(packedMeta) == 9U, "WindowPin unpack mismatch");
+            Assert(VulkanCapsuleProtocol.UnpackWindowMetaFlags(packedMeta) == metaFlags, "WindowMetaFlags unpack mismatch");
+
+            byte[] cmdBuf = new byte[1024];
+            fixed (byte* p = cmdBuf)
+            {
+                ulong baseAddr = (ulong)p;
+                ulong off = 0UL;
+                off = VulkanCapsuleProtocol.WriteCmdBeginRendering(baseAddr, off, 3U, 1U, 0xFF112233U);
+                Assert(off == 24UL && *(uint*)baseAddr == VulkanCapsuleProtocol.VkCmdBeginRendering && *(uint*)(baseAddr + 4UL) == 24U, "BeginRendering packet mismatch");
+                off = VulkanCapsuleProtocol.WriteCmdClearColorRect(baseAddr, off, 1U, 2U, 30U, 40U, 0xFF445566U);
+                off = VulkanCapsuleProtocol.WriteCmdDrawGradientTriangle(baseAddr, off, 0, 0, 0xFFFF0000U, 10, 0, 0xFF00FF00U, 0, 10, 0xFF0000FFU);
+                off = VulkanCapsuleProtocol.WriteCmdBlitImage(baseAddr, off, 4U, VulkanCapsuleProtocol.VkBlendPremultiplied, 1U, 2U, 3U, 4U, 50U, 60U);
+                off = VulkanCapsuleProtocol.WriteCmdComputeXorPattern(baseAddr, off, 0U, 0U, 16U, 16U, 0x55U);
+                off = VulkanCapsuleProtocol.WriteCmdPipelineBarrier(baseAddr, off, 1U, 2U);
+                off = VulkanCapsuleProtocol.WriteCmdSetScissor(baseAddr, off, 5U, 6U, 100U, 200U);
+                off = VulkanCapsuleProtocol.WriteCmdPushScissor(baseAddr, off, 7U, 8U, 50U, 60U);
+                off = VulkanCapsuleProtocol.WriteCmdDrawRoundedRect(baseAddr, off, -4, 12, 80U, 40U, 6U, 2U, 0xFF102030U, 0xFFFFFFFFU, 1U);
+                off = VulkanCapsuleProtocol.WriteCmdDrawBoxShadow(baseAddr, off, 10, 20, 80U, 40U, 6U, 8U, -2, 0x80000000U, -3, 4);
+                off = VulkanCapsuleProtocol.WriteCmdDrawLinearGradientRect(baseAddr, off, 0, 0, 64U, 32U, 0xFF000000U, 0xFFFFFFFFU, 4U, VulkanCapsuleProtocol.VkGradFlagHorizontal);
+                off = VulkanCapsuleProtocol.WriteCmdBlitAlphaMask(baseAddr, off, 9U, 0xFFE0E0E0U, 0U, 0U, 12, 14, 16U, 16U);
+                ulong scaledOff = off;
+                off = VulkanCapsuleProtocol.WriteCmdBlitImageScaled(baseAddr, off, 7U, VulkanCapsuleProtocol.VkBlendSrcOver, VulkanCapsuleProtocol.VkFilterBilinear, 0U, 0U, 16U, 16U, -2, -4, 32U, 32U, 0x80FFFFFFU);
+                Assert(*(uint*)(baseAddr + scaledOff) == VulkanCapsuleProtocol.VkCmdBlitImageScaled && *(uint*)(baseAddr + scaledOff + 0x0CUL) == ((VulkanCapsuleProtocol.VkFilterBilinear << 16) | VulkanCapsuleProtocol.VkBlendSrcOver), "BlitImageScaled packet mismatch");
+                off = VulkanCapsuleProtocol.WriteCmdDrawLine(baseAddr, off, 1, 2, 30, 40, 512U, 0xFF00FF00U);
+                off = VulkanCapsuleProtocol.WriteCmdPopScissor(baseAddr, off);
+                off = VulkanCapsuleProtocol.WriteCmdEndRendering(baseAddr, off, 0U);
+                ulong expectedTotal = 24UL + 32UL + 48UL + 40UL + 32UL + 16UL + 24UL + 24UL + 48UL + 48UL + 48UL + 40UL + 56UL + 40UL + 16UL + 16UL;
+                Assert(off == expectedTotal, $"Combined 16-command stream size mismatch: got {off}, expected {expectedTotal}");
+            }
+        }
+
+        /// <summary>Verifies SPSC event ring wraparound, full-ring drop counting, and aligned FNV-1a parity across odd and aligned lengths.</summary>
+        private static unsafe void VerifyEventRingAndFnv1a()
+        {
+            byte[] ring = new byte[4096];
+            Span<byte> ringSpan = ring;
+            Assert(!VulkanCapsuleProtocol.TryPushEvent(ringSpan, 1U, VulkanCapsuleProtocol.CompEventKeyDown, 0U, 0U, 0U, 0U, 0UL), "Uninitialized ring must reject push");
+            Assert(!VulkanCapsuleProtocol.TryPopEvent(ringSpan, out _, out _, out _, out _, out _, out _, out _), "Uninitialized ring must reject pop");
+
+            VulkanCapsuleProtocol.InitEventRing(ringSpan);
+            for (uint i = 0U; i < VulkanCapsuleProtocol.CompEventRingSlots; i++)
+            {
+                Assert(VulkanCapsuleProtocol.TryPushEvent(ringSpan, i + 1U, VulkanCapsuleProtocol.CompEventPointerMove, i, i * 2U, 1U, 0U, 1000UL + i), $"Push {i} failed");
+            }
+            Assert(!VulkanCapsuleProtocol.TryPushEvent(ringSpan, 999U, VulkanCapsuleProtocol.CompEventCloseRequested, 0U, 0U, 0U, 0U, 2000UL), "65th push on full ring must fail");
+            Assert(BitConverter.ToUInt64(ring, 0x18) == 1UL, "Full ring drop counter must equal 1");
+
+            for (uint i = 0U; i < 32U; i++)
+            {
+                Assert(VulkanCapsuleProtocol.TryPopEvent(ringSpan, out uint wid, out uint kind, out uint p0, out uint p1, out _, out _, out ulong ts), $"Pop {i} failed");
+                Assert(wid == i + 1U && kind == VulkanCapsuleProtocol.CompEventPointerMove && p0 == i && p1 == i * 2U && ts == 1000UL + i, $"Pop {i} payload mismatch");
+            }
+            for (uint i = 0U; i < 32U; i++)
+            {
+                Assert(VulkanCapsuleProtocol.TryPushEvent(ringSpan, 200U + i, VulkanCapsuleProtocol.CompEventKeyUp, 65U + i, 0U, 0U, 0U, 5000UL + i), $"Wrapped push {i} failed");
+            }
+            for (uint i = 32U; i < 64U; i++)
+            {
+                Assert(VulkanCapsuleProtocol.TryPopEvent(ringSpan, out uint wid, out _, out uint p0, out _, out _, out _, out _), $"Pop second half {i} failed");
+                Assert(wid == i + 1U && p0 == i, $"Pop second half {i} mismatch");
+            }
+            for (uint i = 0U; i < 32U; i++)
+            {
+                Assert(VulkanCapsuleProtocol.TryPopEvent(ringSpan, out uint wid, out uint kind, out uint p0, out _, out _, out _, out _), $"Pop wrapped {i} failed");
+                Assert(wid == 200U + i && kind == VulkanCapsuleProtocol.CompEventKeyUp && p0 == 65U + i, $"Pop wrapped {i} mismatch");
+            }
+            Assert(!VulkanCapsuleProtocol.TryPopEvent(ringSpan, out _, out _, out _, out _, out _, out _, out _), "Drained ring must be empty");
+
+            int[] lengths = [0, 1, 7, 8, 9, 15, 16, 31, 64];
+            byte[] data = new byte[64];
+            for (int i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)((i * 37 + 13) & 0xFF);
+            }
+            fixed (byte* p = data)
+            {
+                foreach (int len in lengths)
+                {
+                    ulong actual = VulkanCapsuleProtocol.ComputeFnv1a64Aligned8((ulong)p, (ulong)len);
+                    ulong expected = 0xCBF29CE484222325UL;
+                    for (int i = 0; i < len; i++)
+                    {
+                        expected = (expected ^ data[i]) * 0x00000100000001B3UL;
+                    }
+                    Assert(actual == expected, $"FNV-1a mismatch at len={len}");
+                }
+            }
+        }
+
+        /// <summary>Verifies swapchain sizing, dynamic `ListWindows` VMO sizing, deadline saturation math, UTF-8 titles, 128-byte `BasaltWindowInfo`, and telemetry reply decoders.</summary>
+        private static unsafe void VerifyDesktopWireAndModels()
+        {
+            Assert((BasaltDesktopWire.SwapchainGrantRights & (CapRights.Read | CapRights.Map | CapRights.Grant | CapRights.Transfer)) == BasaltDesktopWire.SwapchainGrantRights, "Swapchain grant rights mismatch");
+            Assert(BasaltDesktopWire.TryComputeSwapchainLayout(300U, 200U, out uint s1, out ulong b1) && s1 == 1200U && b1 == 241664UL, "300x200 swapchain layout mismatch");
+            Assert(BasaltDesktopWire.TryComputeSwapchainLayout(4096U, 2160U, out uint s4k, out ulong b4k) && s4k == 16384U && b4k == 35389440UL, "4K swapchain layout mismatch");
+            Assert(!BasaltDesktopWire.TryComputeSwapchainLayout(0U, 100U, out _, out _), "Zero width must fail");
+            Assert(!BasaltDesktopWire.TryComputeSwapchainLayout(4097U, 100U, out _, out _), "Over-4K width must fail");
+            Assert(!BasaltDesktopWire.TryComputeSwapchainLayout(100U, 2161U, out _, out _), "Over-2160 height must fail");
+
+            Assert(BasaltDesktopWire.ComputeListWindowsVmoBytes(0) == 4096UL, "0 records must size to 4 KB");
+            Assert(BasaltDesktopWire.ComputeListWindowsVmoBytes(32) == 4096UL, "32 records must size to 4 KB");
+            Assert(BasaltDesktopWire.ComputeListWindowsVmoBytes(33) == 8192UL, "33 records must size to 8 KB");
+            Assert(BasaltDesktopWire.ComputeListWindowsVmoBytes(512) == 65536UL, "512 records must size to 64 KB");
+            Assert(BasaltDesktopWire.ComputeListWindowsVmoBytes(2000) == 65536UL, "Over-max records must clamp at 64 KB");
+
+            ulong dl = BasaltDesktopWire.ComputeAbsoluteDeadline(1000UL, 500UL);
+            Assert(dl == 1500UL, "Normal deadline mismatch");
+            Assert(BasaltDesktopWire.ComputeRemainingWaitTicks(1100UL, dl) == 400UL, "Remaining wait ticks mismatch");
+            Assert(BasaltDesktopWire.ComputeRemainingWaitTicks(1500UL, dl) == 0UL, "Expired deadline must yield 0");
+            Assert(BasaltDesktopWire.ComputeRemainingWaitTicks(2000UL, dl) == 0UL, "Past deadline must yield 0");
+            Assert(BasaltDesktopWire.ComputeAbsoluteDeadline(ulong.MaxValue - 10UL, 100UL) == ulong.MaxValue, "Deadline addition must saturate without wraparound");
+
+            Assert(BasaltDesktopWire.TryClampRect(640U, 480U, 10U, 20U, uint.MaxValue, uint.MaxValue, out uint ex, out uint ey) && ex == 640U && ey == 480U, "Rect overflow clamp mismatch");
+            Assert(!BasaltDesktopWire.TryClampRect(640U, 480U, 640U, 0U, 10U, 10U, out _, out _), "Out-of-bounds rect must return false");
+
+            Span<byte> utf8Buf = stackalloc byte[BasaltWindowInfo.MaxTitleBytes];
+            string longTitle = "Basalt Files - /home/user/projects/basalt/packages/very-long-window-title-name";
+            int encLen = BasaltDesktopWire.EncodeTitleUtf8(longTitle, utf8Buf);
+            Assert(encLen == 64 && Encoding.UTF8.GetString(utf8Buf.Slice(0, encLen)) == longTitle.Substring(0, 64), "64-byte ASCII title encoding mismatch");
+
+            string utf8Boundary = new string('a', 63) + "\u00E9";
+            int mbLen = BasaltDesktopWire.EncodeTitleUtf8(utf8Boundary, utf8Buf);
+            Assert(mbLen == 63, $"Multi-byte UTF-8 character at 64-byte boundary must not be split (got {mbLen})");
+
+            string ctrlTitle = "A\0B\nC";
+            int ctrlLen = BasaltDesktopWire.EncodeTitleUtf8(ctrlTitle, utf8Buf);
+            Assert(ctrlLen == 5 && Encoding.UTF8.GetString(utf8Buf.Slice(0, ctrlLen)) == "A B C", "Control characters must be sanitized to spaces");
+
+            byte[] recBuf = new byte[128];
+            string fullTitle = "System Monitor - CPU & Memory Telemetry (#1)";
+            byte[] titleUtf8 = Encoding.UTF8.GetBytes(fullTitle);
+            ulong[] words = new ulong[8];
+            for (int i = 0; i < titleUtf8.Length; i++)
+            {
+                words[i >> 3] |= ((ulong)titleUtf8[i]) << ((i & 7) * 8);
+            }
+            uint stateMeta = VulkanCapsuleProtocol.PackWindowStateMeta(
+                VulkanCapsuleProtocol.WindowStateMaximized,
+                4U,
+                VulkanCapsuleProtocol.WindowMetaFlagFocused | VulkanCapsuleProtocol.WindowMetaFlagAttention);
+            var original = new BasaltWindowInfo(
+                windowId: 1024U,
+                parentWindowId: 100000U,
+                x: 100U,
+                y: 200U,
+                width: 1280U,
+                height: 720U,
+                zOrder: 50U,
+                flags: VulkanCapsuleProtocol.WindowFlagTransparent | VulkanCapsuleProtocol.WindowFlagSharedTitleBar,
+                stateAndMeta: stateMeta,
+                workspaceId: 42U,
+                mruSeq: 9001U,
+                titleByteLength: (uint)titleUtf8.Length,
+                appGroupTag: 0x0123456789ABCDEFUL,
+                title0: words[0],
+                title1: words[1],
+                title2: words[2],
+                title3: words[3],
+                title4: words[4],
+                title5: words[5],
+                title6: words[6],
+                title7: words[7]);
+
+            fixed (byte* p = recBuf)
+            {
+                original.WriteToMemory((ulong)p);
+                BasaltWindowInfo decoded = BasaltWindowInfo.ReadFromMemory((ulong)p);
+                Assert(decoded.WindowId == 1024U && decoded.ParentWindowId == 100000U && decoded.WorkspaceId == 42U, "Full 32-bit WindowId/ParentWindowId/WorkspaceId must not truncate");
+                Assert(decoded.IsFocused && decoded.NeedsAttention && !decoded.IsMinimized && decoded.WindowState == VulkanCapsuleProtocol.WindowStateMaximized && decoded.PinNumber == 4U, "Decoded state/meta flags mismatch");
+                Assert(decoded.MruSeq == 9001U && decoded.AppGroupTag == 0x0123456789ABCDEFUL && decoded.TitleByteLength == (uint)titleUtf8.Length, "Decoded mru/group/titleLen mismatch");
+
+                Span<byte> outUtf8 = stackalloc byte[64];
+                int n = decoded.CopyTitleUtf8(outUtf8);
+                Assert(n == titleUtf8.Length && Encoding.UTF8.GetString(outUtf8.Slice(0, n)) == fullTitle, "64-byte UTF-8 title round-trip mismatch");
+
+                byte[] asciiOut = new byte[64];
+                int nAscii = decoded.CopyTitleAscii(asciiOut, 0, asciiOut.Length);
+                Assert(nAscii == titleUtf8.Length && Encoding.ASCII.GetString(asciiOut, 0, nAscii) == fullTitle, "CopyTitleAscii full-length round-trip mismatch");
+            }
+
+            var pacing = BasaltDesktopPacingStats.FromRpcReply(new RpcReply(0, 500UL, 420UL, 180000UL, 950000UL));
+            Assert(pacing.CompositedFrames == 500UL && pacing.PartialDamageFrames == 420UL && pacing.LastFrameCycles == 180000UL && pacing.MaxFrameCycles == 950000UL, "BasaltDesktopPacingStats decode mismatch");
+
+            var vendorGpu = BasaltVendorGpuInfo.FromRpcReply(new RpcReply(0, (0x744CUL << 16) | 0x1002UL, (0x00100000UL << 32) | 0x10000000UL, 1234UL, 0xDEADBEEFCAFEBABEUL));
+            Assert(vendorGpu.VendorId == 0x1002 && vendorGpu.DeviceId == 0x744C && vendorGpu.VramMappedBytes == 0x10000000U && vendorGpu.MmioMappedBytes == 0x00100000U && vendorGpu.HardwareBlitCount == 1234UL && vendorGpu.ScanoutHash == 0xDEADBEEFCAFEBABEUL, "BasaltVendorGpuInfo decode mismatch");
+
+            var stats = BasaltDesktopStats.FromRpcReply(new RpcReply(0, 3UL, 42UL, 0xCAFEBABE12345678UL, (5UL << 32) | VulkanCapsuleProtocol.GpuBackendVirtioVtd));
+            Assert(stats.ActiveWindows == 3U && stats.CompositedFrames == 42UL && stats.GpuReconnects == 5UL && stats.GpuBackendKind == VulkanCapsuleProtocol.GpuBackendVirtioVtd, "BasaltDesktopStats decode mismatch");
+
+            var geom = BasaltDesktopGeometry.FromRpcReply(new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(2560U, 1440U), 2UL, VulkanCapsuleProtocol.PackU32Pair(512U, 300U), 7UL));
+            Assert(geom.Width == 2560U && geom.Height == 1440U && geom.UiScale == 2U && geom.CursorX == 512U && geom.CursorY == 300U && geom.FocusedWindowId == 7U, "BasaltDesktopGeometry decode mismatch");
+
+            var disp = BasaltDisplayInfo.FromRpcReply(new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(2560U, 1440U), VulkanCapsuleProtocol.PackU32Pair((2U << 16) | 2U, 120000U), 42UL, 987654UL));
+            Assert(disp.Width == 2560U && disp.Height == 1440U && disp.DisplayCount == 2 && disp.UiScale == 2 && disp.RefreshMilliHz == 120000U && disp.VSyncSequence == 42UL && disp.LastPresentTsc == 987654UL, "BasaltDisplayInfo decode mismatch");
+
+            var relEv = new BasaltWindowEvent(2U, VulkanCapsuleProtocol.CompEventPointerRelative, unchecked((uint)-5), 12U, 1U, 0U, 123UL);
+            Assert(relEv.HasEvent && relEv.DeltaX == -5 && relEv.DeltaY == 12, "Relative pointer event accessors mismatch");
+        }
+
+        /// <summary>Verifies that privileged shell/WM admin methods are isolated on <see cref="BasaltShellControlSession"/> and absent from <see cref="BasaltDesktopSession"/>.</summary>
+        private static void VerifyPrivilegeApiSplit()
+        {
+            Type appSession = typeof(BasaltDesktopSession);
+            Type shellControl = typeof(BasaltShellControlSession);
+
+            string[] privilegedMethods =
+            [
+                "ListWindows",
+                "CloseWindow",
+                "SendPointerInput",
+                "SendKeyInput",
+                "SendPointerWheel",
+                "CreateWorkspace",
+                "RegisterShellInsets",
+                "SetTheme",
+                "SetBrightness",
+                "SendPing",
+                "AdjustFlushDivider"
+            ];
+
+            foreach (string name in privilegedMethods)
+            {
+                Assert(appSession.GetMethod(name) == null, $"Unprivileged BasaltDesktopSession must not expose {name}");
+                Assert(shellControl.GetMethod(name) != null, $"Privileged BasaltShellControlSession must expose {name}");
+            }
+            Assert(appSession.GetMethod("QueryPacingStats") != null, "BasaltDesktopSession must expose QueryPacingStats");
+            Assert(typeof(BasaltGpuSession).GetMethod("QueryVendorGpu") != null, "BasaltGpuSession must expose QueryVendorGpu");
+        }
+
+        /// <summary>Verifies alpha-preserving Porter-Duff SrcOver blending, `FillRect`, `FillRoundedRect`, and `FillLinearGradientRect` on opaque and transparent canvases.</summary>
+        private static void VerifyCanvasAlphaBlendingAndShapes()
+        {
+            Assert(BasaltDesktopCanvas.BlendSrcOver(0x00000000U, 0x80204060U) == 0x80204060U, "SrcOver over transparent destination must preserve straight alpha");
+            Assert(BasaltDesktopCanvas.BlendSrcOver(0x40123456U, 0x00ABCDEFU) == 0x40123456U, "Zero-alpha source must preserve translucent destination");
+
+            uint midBlend = BasaltDesktopCanvas.BlendSrcOver(0x80000000U, 0x80FFFFFFU);
+            uint midA = (midBlend >> 24) & 0xFFU;
+            uint midR = (midBlend >> 16) & 0xFFU;
+            Assert(midA == 192U && midR == 170U && (midBlend & 0xFFU) == 170U, $"Translucent SrcOver mismatch: 0x{midBlend:X8}");
+
+            uint opqBlend = BasaltDesktopCanvas.BlendSrcOver(0xFF000000U, 0x80FFFFFFU);
+            Assert(opqBlend == 0xFF808080U, $"Opaque destination SrcOver mismatch: 0x{opqBlend:X8}");
+
+            uint[] transCanvas = new uint[32 * 32];
+            BasaltDesktopCanvas.FillRoundedRect(transCanvas, 32U, 32U, 2, 2, 28U, 28U, 8U, 0U, 0x80204080U, 0U);
+            Assert(transCanvas[0] == 0x00000000U, "Transparent canvas outer corner must remain alpha 0");
+            uint centerPx = transCanvas[(16 * 32) + 16];
+            Assert(centerPx == 0x80204080U, $"Transparent rounded rect interior must keep alpha 0x80 (got 0x{centerPx:X8})");
+
+            uint[] rectCanvas = new uint[16 * 16];
+            BasaltDesktopCanvas.FillRect(rectCanvas, 16U, 16U, 4, 4, 8U, 8U, 0x80102030U);
+            Assert(rectCanvas[0] == 0x00000000U && rectCanvas[(6 * 16) + 6] == 0x80102030U, "FillRect transparent blend mismatch");
+
+            uint[] opaqueCanvas = new uint[32 * 32];
+            Array.Fill(opaqueCanvas, 0xFF000000U);
+            BasaltDesktopCanvas.FillRoundedRect(opaqueCanvas, 32U, 32U, 0, 0, 32U, 32U, 8U, 2U, 0xFF204080U, 0xFFFFFFFFU);
+            Assert(opaqueCanvas[0] == 0xFF000000U, "Opaque rounded rect corner must stay background");
+            Assert(opaqueCanvas[(16 * 32) + 16] == 0xFF204080U, "Opaque rounded rect interior mismatch");
+            Assert(opaqueCanvas[(16 * 32) + 0] == 0xFFFFFFFFU, "Opaque rounded rect border midpoint mismatch");
+
+            uint[] grad = new uint[16 * 16];
+            Array.Fill(grad, 0xFF000000U);
+            BasaltDesktopCanvas.FillLinearGradientRect(grad, 16U, 16U, 0, 0, 16U, 16U, 0xFF000000U, 0xFFFFFFFFU, horizontal: false);
+            Assert(grad[0] == 0xFF000000U && grad[(15 * 16) + 8] == 0xFFFFFFFFU, "Vertical gradient endpoints mismatch");
+            BasaltDesktopCanvas.FillLinearGradientRect(grad, 16U, 16U, 0, 0, 16U, 16U, 0xFF102030U, 0xFF90A0B0U, horizontal: true);
+            Assert(grad[0] == 0xFF102030U && grad[15] == 0xFF90A0B0U, "Horizontal gradient endpoints mismatch");
+        }
+
+        /// <summary>Verifies every printable ASCII glyph (`0x21..0x7E`), lowercase distinction, `MeasureTextWidth`, and string/byte[]/span text parity.</summary>
+        private static void VerifyCompleteAsciiFontAndText()
+        {
+            Assert(BitmapFont5x7.GetGlyphBits(' ') == 0UL, "Space glyph must be empty");
+            for (int code = 0x21; code <= 0x7E; code++)
+            {
+                ulong bits = BitmapFont5x7.GetGlyphBits((char)code);
+                Assert(bits != 0UL, $"Missing 5x7 glyph bitmap for printable ASCII 0x{code:X2} ('{(char)code}')");
+                Assert(BitmapFont5x7.GetGlyphBits((uint)code) == bits, $"uint overload mismatch for ASCII 0x{code:X2}");
+            }
+            Assert(BitmapFont5x7.GetGlyphBits(0x100U) == 0UL, "Out-of-range uint glyph must return 0");
+            for (char lower = 'a'; lower <= 'z'; lower++)
+            {
+                char upper = (char)(lower - 32);
+                Assert(BitmapFont5x7.GetGlyphBits(lower) != BitmapFont5x7.GetGlyphBits(upper), $"Lowercase '{lower}' should have a distinct glyph from '{upper}'");
+            }
+
+            Assert(BasaltDesktopCanvas.MeasureTextWidth((string)null) == 0U && BasaltDesktopCanvas.MeasureTextWidth(string.Empty) == 0U, "Empty text width must be 0");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("A", scale: 1U) == 5U, "Single char width at 1x must be 5");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 1U) == 11U, "Two chars width at 1x must be 11");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 2U) == 22U, "Two chars width at 2x must be 22");
+
+            string sample = "+>a#%";
+            uint[] fromString = new uint[64 * 16];
+            uint[] fromArray = new uint[64 * 16];
+            uint[] fromSpan = new uint[64 * 16];
+            byte[] sampleBytes = Encoding.ASCII.GetBytes(sample);
+            BasaltDesktopCanvas.DrawTextAa(fromString, 64U, 16U, 2, 2, sample, 0xFFFFFFFFU, scale: 1U);
+            BasaltDesktopCanvas.DrawTextAa(fromArray, 64U, 16U, 2, 2, sampleBytes, 0, sampleBytes.Length, 0xFFFFFFFFU, scale: 1U);
+            BasaltDesktopCanvas.DrawTextAa(fromSpan, 64U, 16U, 2, 2, (ReadOnlySpan<byte>)sampleBytes, 0xFFFFFFFFU, scale: 1U);
+
+            int nonZero = 0;
+            for (int i = 0; i < fromString.Length; i++)
+            {
+                Assert(fromString[i] == fromArray[i] && fromString[i] == fromSpan[i], $"DrawTextAa overload mismatch at pixel {i}");
+                if (fromString[i] != 0U)
+                {
+                    nonZero++;
+                }
+            }
+            Assert(nonZero > 30, $"Punctuation + lowercase DrawTextAa over transparent canvas emitted too few pixels ({nonZero})");
+            Assert(fromString[0] == 0U, "Untouched transparent background pixel must stay alpha 0");
+        }
+
+        /// <summary>Asserts a Boolean invariant and throws on failure.</summary>
+        /// <param name="condition">Invariant expression that must hold true.</param>
+        /// <param name="message">Diagnostic failure description.</param>
+        private static void Assert(bool condition, string message)
+        {
+            if (!condition)
+            {
+                throw new InvalidOperationException($"Basalt.Desktop.Sdk.Tests: {message}");
+            }
+        }
+    }
+}
