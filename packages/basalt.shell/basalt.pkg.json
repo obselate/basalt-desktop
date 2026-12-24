@@ -1,0 +1,12 @@
+{
+  "id": "basalt.shell",
+  "version": "0.1.1",
+  "kind": "service",
+  "profile": "zero-gc",
+  "service_tag": "UI.SHELL",
+  "auto_start": true,
+  "project": "Basalt.Sip.Shell.gsproj",
+  "output_exe": "SHELL.EXE",
+  "capabilities": ["ui.window", "sys.shell", "storage.app", "net.client"],
+  "requires": ["basalt.compositor"]
+}

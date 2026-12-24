@@ -20,6 +20,7 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyProtocolAndPacketWriters();
                 VerifyEventRingAndFnv1a();
                 VerifyDesktopWireAndModels();
+                VerifyShellModelsAndFormatters();
                 VerifyPrivilegeApiSplit();
                 VerifyCanvasAlphaBlendingAndShapes();
                 VerifyCompleteAsciiFontAndText();
@@ -257,6 +258,65 @@ namespace Basalt.Desktop.Sdk.Tests
             Assert(relEv.HasEvent && relEv.DeltaX == -5 && relEv.DeltaY == 12, "Relative pointer event accessors mismatch");
         }
 
+        /// <summary>Verifies `ComputeAppGroupTag`, `CenterCoord`, `BasaltWorkspaceInfo`, `BasaltShellStatus`, `BasaltShellPrefs`, and zero-allocation `BasaltDesktopFormat` helpers.</summary>
+        private static void VerifyShellModelsAndFormatters()
+        {
+            Assert(VulkanCapsuleProtocol.ShellOpQueryPrefs == 4U && VulkanCapsuleProtocol.ShellOpListWindows == 8U, "ShellOp telemetry constants mismatch");
+            Assert(VulkanCapsuleProtocol.WorkspaceOpQueryAt == 6U, "WorkspaceOpQueryAt constant mismatch");
+
+            Assert(BasaltDesktopWire.CenterCoord(1024U, 420U) == 302U, "CenterCoord normal mismatch");
+            Assert(BasaltDesktopWire.CenterCoord(300U, 420U) == 0U, "CenterCoord underflow clamp mismatch");
+
+            ulong tagStr = BasaltDesktopWire.ComputeAppGroupTag("Basalt.Files");
+            byte[] tagBytes = Encoding.ASCII.GetBytes("basalt.files");
+            Assert(tagStr != 0UL, "ComputeAppGroupTag must be non-zero");
+            Assert(tagStr == BasaltDesktopWire.ComputeAppGroupTag((ReadOnlySpan<byte>)tagBytes), "ComputeAppGroupTag span case-insensitivity mismatch");
+            Assert(tagStr == BasaltDesktopWire.ComputeAppGroupTag(tagBytes, 0, tagBytes.Length), "ComputeAppGroupTag array overload mismatch");
+            Assert(BasaltDesktopWire.ComputeAppGroupTag("") == 0UL, "Empty ComputeAppGroupTag must be 0");
+
+            BasaltDesktopWire.PackTitleAscii("Code", out ulong w0, out ulong w1);
+            var ws = BasaltWorkspaceInfo.FromRpcReply(
+                new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(5U, 3U), VulkanCapsuleProtocol.PackU32Pair(12U, 1U), w0, w1),
+                out uint wsTotal);
+            Assert(wsTotal == 3U && ws.WorkspaceId == 5U && ws.IsActive && ws.LastFocusedWindowId == 12U, "BasaltWorkspaceInfo decode mismatch");
+            byte[] wsName = new byte[16];
+            int wsNameLen = ws.CopyNameAscii(wsName, 0, wsName.Length);
+            Assert(wsNameLen == 4 && Encoding.ASCII.GetString(wsName, 0, wsNameLen) == "Code", "BasaltWorkspaceInfo CopyNameAscii mismatch");
+
+            var st = BasaltShellStatus.FromRpcReply(
+                new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(1280U, 800U), VulkanCapsuleProtocol.PackU32Pair(0x101U, 2U), VulkanCapsuleProtocol.PackU32Pair(2U, 9U), 450UL));
+            Assert(st.DesktopWidth == 1280U && st.DesktopHeight == 800U && st.OpenWindowMask == 0x101U && st.ActiveTheme == 2U && st.UiScale == 2U && st.FocusedWindowId == 9U && st.LastFrameUs == 450UL, "BasaltShellStatus decode mismatch");
+
+            var prefs = BasaltShellPrefs.FromRpcReply(
+                new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(1U, 85U), VulkanCapsuleProtocol.PackU32Pair(7U, 1U), VulkanCapsuleProtocol.PackU32Pair(0x0A00020FU, 2U), VulkanCapsuleProtocol.PackU32Pair(6U, 1U)));
+            Assert(prefs.ActiveTheme == 1U && prefs.Brightness == 85U && prefs.NotificationSeconds == 7U && prefs.DoNotDisturb && prefs.NetIpv4 == 0x0A00020FU && prefs.NetNicKind == 2U && prefs.WifiInstalled && prefs.WifiState == 6U, "BasaltShellPrefs decode mismatch");
+
+            byte[] buf = new byte[128];
+            int len = 0;
+            BasaltDesktopFormat.AppendLiteral(buf, ref len, buf.Length, "IP=");
+            BasaltDesktopFormat.AppendIpv4(buf, ref len, buf.Length, 0x0A00020FU);
+            BasaltDesktopFormat.AppendLiteral(buf, ref len, buf.Length, " TAG=");
+            BasaltDesktopFormat.AppendTag(buf, ref len, buf.Length, VulkanCapsuleProtocol.ServiceTagUiShell);
+            BasaltDesktopFormat.AppendLiteral(buf, ref len, buf.Length, " N=");
+            BasaltDesktopFormat.AppendU32(buf, ref len, buf.Length, 42U);
+            BasaltDesktopFormat.AppendLiteral(buf, ref len, buf.Length, " ST=");
+            BasaltDesktopFormat.AppendWindowState(buf, ref len, buf.Length, VulkanCapsuleProtocol.WindowStateMaximized);
+            Assert(Encoding.ASCII.GetString(buf, 0, len) == "IP=10.0.2.15 TAG=UI.SHELL N=42 ST=Max", $"BasaltDesktopFormat output mismatch: {Encoding.ASCII.GetString(buf, 0, len)}");
+
+            len = 0;
+            BasaltDesktopFormat.AppendUtcDateTime(1704067265UL, buf, ref len, buf.Length, includeSeconds: true);
+            Assert(Encoding.ASCII.GetString(buf, 0, len) == "2024-01-01 00:01:05", $"AppendUtcDateTime mismatch: {Encoding.ASCII.GetString(buf, 0, len)}");
+
+            len = 0;
+            BasaltDesktopFormat.AppendCapabilities(buf, ref len, buf.Length, PackageCapability.UiWindow | PackageCapability.StorageApp);
+            Assert(Encoding.ASCII.GetString(buf, 0, len) == "ui.window, storage.app", $"AppendCapabilities mismatch: {Encoding.ASCII.GetString(buf, 0, len)}");
+
+            byte[] hay = Encoding.ASCII.GetBytes("Basalt Files");
+            byte[] needle = Encoding.ASCII.GetBytes("files");
+            Assert(BasaltDesktopFormat.SliceContainsIgnoreCase(hay, 0, hay.Length, needle, needle.Length), "SliceContainsIgnoreCase failed");
+            Assert(BasaltDesktopFormat.SliceEqualsLiteralIgnoreCase(needle, 0, needle.Length, "FILES"), "SliceEqualsLiteralIgnoreCase failed");
+        }
+
         /// <summary>Verifies that privileged shell/WM admin methods are isolated on <see cref="BasaltShellControlSession"/> and absent from <see cref="BasaltDesktopSession"/>.</summary>
         private static void VerifyPrivilegeApiSplit()
         {
@@ -284,6 +344,8 @@ namespace Basalt.Desktop.Sdk.Tests
                 Assert(shellControl.GetMethod(name) != null, $"Privileged BasaltShellControlSession must expose {name}");
             }
             Assert(appSession.GetMethod("QueryPacingStats") != null, "BasaltDesktopSession must expose QueryPacingStats");
+            Assert(shellControl.GetMethod("QueryWorkspaceAt") != null, "BasaltShellControlSession must expose QueryWorkspaceAt");
+            Assert(typeof(BasaltShellClient).GetMethod("ListPackages") != null, "BasaltShellClient must expose ListPackages");
             Assert(typeof(BasaltGpuSession).GetMethod("QueryVendorGpu") != null, "BasaltGpuSession must expose QueryVendorGpu");
         }
 

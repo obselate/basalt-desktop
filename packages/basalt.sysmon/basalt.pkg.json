@@ -1,0 +1,11 @@
+{
+  "id": "basalt.sysmon",
+  "version": "0.1.1",
+  "kind": "app",
+  "profile": "zero-gc",
+  "auto_start": false,
+  "project": "Basalt.App.SystemMonitor.gsproj",
+  "output_exe": "SYSMON.EXE",
+  "capabilities": ["ui.window"],
+  "requires": ["basalt.compositor", "basalt.shell"]
+}

@@ -6,10 +6,15 @@ Official desktop stack and desktop SDK for [Basalt OS](https://github.com/obsela
 
 | Path | Output | Purpose |
 | --- | --- | --- |
-| `sdk/Basalt.Desktop.Sdk/` | `Basalt.Desktop.Sdk` (NuGet) | Shared GPU capsule, compositor IPC, windowing, shell control, and 2D canvas library |
+| `sdk/Basalt.Desktop.Sdk/` | `Basalt.Desktop.Sdk` (NuGet) | Shared GPU capsule, compositor IPC, windowing, shell control, telemetry client, and 2D canvas library |
 | `packages/basalt.gpu-driver/` | `basalt.gpu-driver.bpkg` (`GPU.VK`) | Isolated Ring-3 display and GPU service (VirtIO-GPU 2D + VT-d, UEFI GOP fallback, software rasterizer) |
-| `packages/basalt.compositor/` | `basalt.compositor.bpkg` (`UI.COMP`) | Isolated Ring-3 2D window compositor, input router, inline chrome, and workspace manager |
-| `tests/Basalt.Desktop.Sdk.Tests/` | Host verification runner | Deterministic host tests for protocol codecs, canvas blending, and font rendering |
+| `packages/basalt.compositor/` | `basalt.compositor.bpkg` (`UI.COMP`) | Isolated Ring-3 2D window compositor, input router, inline chrome, and dynamic workspace manager |
+| `packages/basalt.shell/` | `basalt.shell.bpkg` (`UI.SHELL`) | Isolated Ring-3 desktop shell (Open Edge, Start, Pinned Switcher, Workspace Overview, Recovery, preferences/telemetry) |
+| `packages/basalt.files/` | `basalt.files.bpkg` (`FILES.EXE`) | Scoped Ring-3 graphical file manager with directory traversal, text preview, create, mkdir, and delete |
+| `packages/basalt.sysmon/` | `basalt.sysmon.bpkg` (`SYSMON.EXE`) | Least-privilege Ring-3 system monitor for Services, Packages, Windows, and compositor pacing telemetry |
+| `packages/basalt.settings/` | `basalt.settings.bpkg` (`SETTINGS.EXE`) | Least-privilege Ring-3 desktop settings for themes, brightness, notifications, network, and package capabilities |
+| `packages/basalt.terminal/` | `basalt.terminal.bpkg` (`TERMINAL.EXE`) | Multi-tab Ring-3 graphical terminal with independent scrollback, history persistence, and scoped BasaltFS commands |
+| `tests/Basalt.Desktop.Sdk.Tests/` | Host verification runner | Deterministic host tests for protocol codecs, shell models, formatters, canvas blending, and font rendering |
 | `scripts/release.cs` | Single-file release runner | Host tests, `gslint --strict`, dual-arch `/Brepro` and `W^X` verification, `.bpkg` and `.nupkg` staging |
 
 ## Prerequisites

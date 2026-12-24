@@ -62,6 +62,17 @@ namespace Basalt.Desktop.Sdk
                 out derivedHandle);
         }
 
+        /// <summary>Derives a transferable read-only mappable grant handle for zero-copy IPC input.</summary>
+        /// <param name="derivedHandle">Receives the attenuated read-only VMO handle.</param>
+        /// <returns>Signed <see cref="BasaltStatus"/> returned by Call 2.</returns>
+        internal BasaltStatus GrantReadOnly(out ulong derivedHandle)
+        {
+            return BasaltAbi.CapGrant(
+                Handle,
+                CapRights.Read | CapRights.Map | CapRights.Transfer,
+                out derivedHandle);
+        }
+
         /// <summary>Unmaps the virtual view, returns the VA window to <see cref="BasaltVaAllocator"/>, and revokes the VMO handle.</summary>
         internal void Release()
         {

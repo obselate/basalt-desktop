@@ -408,6 +408,14 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
                 status = CompositorWorkspaceManager.RenameWorkspace(uint32(a0 & 0xFFFFFFFFUL), a1, a2)
             } else if fl == VulkanCapsuleProtocol.WorkspaceOpRemoveEmpty {
                 status = CompositorWorkspaceManager.RemoveEmptyWorkspace(uint32(a0 & 0xFFFFFFFFUL))
+            } else if fl == VulkanCapsuleProtocol.WorkspaceOpQueryAt {
+                status = CompositorWorkspaceManager.QueryWorkspaceAt(
+                    uint32(a0 & 0xFFFFFFFFUL),
+                    out r0,
+                    out r1,
+                    out r2,
+                    out r3
+                )
             } else {
                 status = SipServiceProtocol.RpcErrInvalid
             }

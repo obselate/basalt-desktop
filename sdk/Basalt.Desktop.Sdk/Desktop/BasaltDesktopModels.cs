@@ -798,5 +798,378 @@ namespace Basalt.Desktop.Sdk
             endY = ey > (ulong)surfaceHeight ? surfaceHeight : (uint)ey;
             return endX > x && endY > y;
         }
+
+        /// <summary>Computes a centered unsigned coordinate inside <paramref name="containerSpan"/> without underflow when <paramref name="itemSpan"/> exceeds the container.</summary>
+        /// <param name="containerSpan">Outer container width or height in pixels.</param>
+        /// <param name="itemSpan">Inner item width or height in pixels.</param>
+        /// <returns>Clamped centered offset, or 0 when <paramref name="itemSpan"/> is greater than or equal to <paramref name="containerSpan"/>.</returns>
+        public static uint CenterCoord(uint containerSpan, uint itemSpan)
+            => containerSpan > itemSpan ? (containerSpan - itemSpan) / 2U : 0U;
+
+        /// <summary>Computes the canonical 64-bit FNV-1a lowercase ASCII application grouping tag for <paramref name="packageId"/>.</summary>
+        /// <param name="packageId">ASCII package identifier (for example <c>"basalt.files"</c>).</param>
+        /// <returns>64-bit lowercase FNV-1a digest, or 0 when null or empty.</returns>
+        public static ulong ComputeAppGroupTag(string packageId)
+        {
+            if (packageId == null || packageId.Length == 0)
+            {
+                return 0UL;
+            }
+            ulong hash = 0xCBF29CE484222325UL;
+            for (int i = 0; i < packageId.Length; i++)
+            {
+                byte b = (byte)packageId[i];
+                if (b >= (byte)'A' && b <= (byte)'Z')
+                {
+                    b = (byte)(b + 32);
+                }
+                hash = (hash ^ b) * 0x00000100000001B3UL;
+            }
+            return hash;
+        }
+
+        /// <summary>Computes the canonical 64-bit FNV-1a lowercase ASCII application grouping tag for a byte slice.</summary>
+        /// <param name="packageId">Source ASCII byte span.</param>
+        /// <returns>64-bit lowercase FNV-1a digest, or 0 when empty.</returns>
+        public static ulong ComputeAppGroupTag(ReadOnlySpan<byte> packageId)
+        {
+            if (packageId.Length == 0)
+            {
+                return 0UL;
+            }
+            ulong hash = 0xCBF29CE484222325UL;
+            for (int i = 0; i < packageId.Length; i++)
+            {
+                byte b = packageId[i];
+                if (b >= (byte)'A' && b <= (byte)'Z')
+                {
+                    b = (byte)(b + 32);
+                }
+                hash = (hash ^ b) * 0x00000100000001B3UL;
+            }
+            return hash;
+        }
+
+        /// <summary>Computes the canonical 64-bit FNV-1a lowercase ASCII application grouping tag from a managed byte array slice.</summary>
+        /// <param name="packageId">Source ASCII byte array.</param>
+        /// <param name="offset">Starting byte index.</param>
+        /// <param name="length">Byte count to hash.</param>
+        /// <returns>64-bit lowercase FNV-1a digest, or 0 when invalid or empty.</returns>
+        public static ulong ComputeAppGroupTag(byte[] packageId, int offset, int length)
+        {
+            if (packageId == null || offset < 0 || length <= 0 || offset > packageId.Length || length > (packageId.Length - offset))
+            {
+                return 0UL;
+            }
+            ulong hash = 0xCBF29CE484222325UL;
+            for (int i = 0; i < length; i++)
+            {
+                byte b = packageId[offset + i];
+                if (b >= (byte)'A' && b <= (byte)'Z')
+                {
+                    b = (byte)(b + 32);
+                }
+                hash = (hash ^ b) * 0x00000100000001B3UL;
+            }
+            return hash;
+        }
+
+        /// <summary>Launches any installed `KindApp` package detached via `SUP.DIR` from a byte array slice without allocating a managed string (requires `sys.shell`).</summary>
+        /// <param name="directory">Connected `SUP.DIR` service session.</param>
+        /// <param name="packageId">ASCII package identifier buffer.</param>
+        /// <param name="offset">Starting index inside <paramref name="packageId"/>.</param>
+        /// <param name="length">Package identifier byte length (`1..48`).</param>
+        /// <param name="launchTag">Receives Supervisor's launch correlation tag on success.</param>
+        /// <returns>Signed RPC status code (0 on success).</returns>
+        public static int LaunchPackageDetached(
+            ServiceSession directory,
+            byte[] packageId,
+            int offset,
+            int length,
+            out ulong launchTag)
+        {
+            launchTag = 0UL;
+            if (directory == null || !directory.IsConnected || packageId == null ||
+                offset < 0 || length <= 0 || length > 48 ||
+                offset > packageId.Length || length > (packageId.Length - offset))
+            {
+                return SipServiceProtocol.RpcErrInvalid;
+            }
+            ulong pathAddr = directory.RingAddress + SipServiceProtocol.RingPathOffset;
+            for (int i = 0; i < length; i++)
+            {
+                BasaltAbi.WriteU8(pathAddr + (ulong)i, packageId[offset + i]);
+            }
+            BasaltAbi.MemoryFence();
+            RpcReply reply = directory.Call(
+                SipServiceProtocol.DirOpPkgRunApp,
+                SipServiceProtocol.DirFlagRunAppDetached,
+                0UL,
+                0UL,
+                0UL,
+                0UL,
+                SipServiceProtocol.RingPathOffset,
+                (ulong)length);
+            if (!reply.IsOk)
+            {
+                return reply.Status;
+            }
+            launchTag = reply.Res0;
+            return SipServiceProtocol.RpcOk;
+        }
+
+        /// <summary>Launches any installed `KindApp` package detached via `SUP.DIR` from a read-only byte span without allocating a managed string (requires `sys.shell`).</summary>
+        /// <param name="directory">Connected `SUP.DIR` service session.</param>
+        /// <param name="packageId">ASCII package identifier span (`1..48` bytes).</param>
+        /// <param name="launchTag">Receives Supervisor's launch correlation tag on success.</param>
+        /// <returns>Signed RPC status code (0 on success).</returns>
+        public static int LaunchPackageDetached(
+            ServiceSession directory,
+            ReadOnlySpan<byte> packageId,
+            out ulong launchTag)
+        {
+            launchTag = 0UL;
+            if (directory == null || !directory.IsConnected || packageId.Length <= 0 || packageId.Length > 48)
+            {
+                return SipServiceProtocol.RpcErrInvalid;
+            }
+            ulong pathAddr = directory.RingAddress + SipServiceProtocol.RingPathOffset;
+            for (int i = 0; i < packageId.Length; i++)
+            {
+                BasaltAbi.WriteU8(pathAddr + (ulong)i, packageId[i]);
+            }
+            BasaltAbi.MemoryFence();
+            RpcReply reply = directory.Call(
+                SipServiceProtocol.DirOpPkgRunApp,
+                SipServiceProtocol.DirFlagRunAppDetached,
+                0UL,
+                0UL,
+                0UL,
+                0UL,
+                SipServiceProtocol.RingPathOffset,
+                (ulong)packageId.Length);
+            if (!reply.IsOk)
+            {
+                return reply.Status;
+            }
+            launchTag = reply.Res0;
+            return SipServiceProtocol.RpcOk;
+        }
+    }
+
+    /// <summary>Metadata snapshot for one active linked workspace returned by `WorkspaceOpQueryAt`.</summary>
+    public readonly struct BasaltWorkspaceInfo
+    {
+        /// <summary>Zero-based sparse compositor workspace identifier.</summary>
+        public readonly uint WorkspaceId;
+
+        /// <summary>True when this workspace is currently active across linked displays.</summary>
+        public readonly bool IsActive;
+
+        /// <summary>One-based identifier of the last focused window on this workspace, or 0.</summary>
+        public readonly uint LastFocusedWindowId;
+
+        /// <summary>Inline ASCII workspace name bytes 0..7.</summary>
+        public readonly ulong Name0;
+
+        /// <summary>Inline ASCII workspace name bytes 8..15.</summary>
+        public readonly ulong Name1;
+
+        /// <summary>Initializes a decoded workspace metadata snapshot.</summary>
+        /// <param name="workspaceId">Sparse workspace identifier.</param>
+        /// <param name="isActive">True when active.</param>
+        /// <param name="lastFocusedWindowId">Last focused window ID, or 0.</param>
+        /// <param name="name0">ASCII name word 0.</param>
+        /// <param name="name1">ASCII name word 1.</param>
+        public BasaltWorkspaceInfo(uint workspaceId, bool isActive, uint lastFocusedWindowId, ulong name0, ulong name1)
+        {
+            WorkspaceId = workspaceId;
+            IsActive = isActive;
+            LastFocusedWindowId = lastFocusedWindowId;
+            Name0 = name0;
+            Name1 = name1;
+        }
+
+        /// <summary>Unpacks a <see cref="BasaltWorkspaceInfo"/> and total active workspace count from a `WorkspaceOpQueryAt` <see cref="RpcReply"/>.</summary>
+        /// <param name="reply">Reply returned by `CompOpManageWorkspace` with `WorkspaceOpQueryAt`.</param>
+        /// <param name="totalWorkspaces">Receives the total count of active workspaces.</param>
+        /// <returns>Decoded workspace descriptor.</returns>
+        public static BasaltWorkspaceInfo FromRpcReply(RpcReply reply, out uint totalWorkspaces)
+        {
+            totalWorkspaces = VulkanCapsuleProtocol.UnpackHighU32(reply.Res0);
+            return new BasaltWorkspaceInfo(
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res0),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res1) != 0U,
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res1),
+                reply.Res2,
+                reply.Res3);
+        }
+
+        /// <summary>Copies the printable ASCII workspace name (up to 16 bytes) into <paramref name="destination"/>.</summary>
+        /// <param name="destination">Target ASCII byte array.</param>
+        /// <param name="offset">Starting write index.</param>
+        /// <param name="maxLength">Maximum bytes to copy.</param>
+        /// <returns>Exact number of bytes copied.</returns>
+        public int CopyNameAscii(byte[] destination, int offset, int maxLength)
+        {
+            if (destination == null || offset < 0 || maxLength <= 0 || offset >= destination.Length)
+            {
+                return 0;
+            }
+            int avail = destination.Length - offset;
+            int cap = maxLength < avail ? maxLength : avail;
+            if (cap > 16)
+            {
+                cap = 16;
+            }
+            int written = 0;
+            for (int i = 0; i < cap; i++)
+            {
+                ulong word = i < 8 ? Name0 : Name1;
+                byte b = (byte)((word >> ((i & 7) * 8)) & 0xFFUL);
+                if (b == 0)
+                {
+                    break;
+                }
+                destination[offset + written] = (b >= 32 && b <= 126) ? b : (byte)'?';
+                written++;
+            }
+            return written;
+        }
+    }
+
+    /// <summary>Desktop shell runtime status returned by `ShellOpQueryStatus`.</summary>
+    public readonly struct BasaltShellStatus
+    {
+        /// <summary>Active desktop width in pixels.</summary>
+        public readonly uint DesktopWidth;
+
+        /// <summary>Active desktop height in pixels.</summary>
+        public readonly uint DesktopHeight;
+
+        /// <summary>Bitmask of currently open shell overlay surfaces.</summary>
+        public readonly uint OpenWindowMask;
+
+        /// <summary>Active desktop chrome theme preset (`0..2`).</summary>
+        public readonly uint ActiveTheme;
+
+        /// <summary>Active integer HiDPI UI scale factor (1 or 2).</summary>
+        public readonly uint UiScale;
+
+        /// <summary>One-based identifier of the focused window last observed by `UI.SHELL`, or 0.</summary>
+        public readonly uint FocusedWindowId;
+
+        /// <summary>Most recent Open Edge frame presentation duration in microseconds.</summary>
+        public readonly ulong LastFrameUs;
+
+        /// <summary>Initializes a decoded shell status snapshot.</summary>
+        /// <param name="desktopWidth">Desktop width in pixels.</param>
+        /// <param name="desktopHeight">Desktop height in pixels.</param>
+        /// <param name="openWindowMask">Open overlay bitmask.</param>
+        /// <param name="activeTheme">Active theme identifier.</param>
+        /// <param name="uiScale">Integer HiDPI scale factor.</param>
+        /// <param name="focusedWindowId">Focused window identifier.</param>
+        /// <param name="lastFrameUs">Recent presentation duration in microseconds.</param>
+        public BasaltShellStatus(
+            uint desktopWidth,
+            uint desktopHeight,
+            uint openWindowMask,
+            uint activeTheme,
+            uint uiScale,
+            uint focusedWindowId,
+            ulong lastFrameUs)
+        {
+            DesktopWidth = desktopWidth;
+            DesktopHeight = desktopHeight;
+            OpenWindowMask = openWindowMask;
+            ActiveTheme = activeTheme;
+            UiScale = uiScale;
+            FocusedWindowId = focusedWindowId;
+            LastFrameUs = lastFrameUs;
+        }
+
+        /// <summary>Unpacks a <see cref="BasaltShellStatus"/> from a `ShellOpQueryStatus` <see cref="RpcReply"/>.</summary>
+        /// <param name="reply">Reply returned by `ShellOpQueryStatus`.</param>
+        /// <returns>Decoded shell status snapshot.</returns>
+        public static BasaltShellStatus FromRpcReply(RpcReply reply)
+            => new BasaltShellStatus(
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res0),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res0),
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res1),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res1),
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res2) >= 2U ? 2U : 1U,
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res2),
+                reply.Res3);
+    }
+
+    /// <summary>Persisted desktop preferences and cached network status returned by `ShellOpQueryPrefs`.</summary>
+    public readonly struct BasaltShellPrefs
+    {
+        /// <summary>Active theme preset (`0..2`).</summary>
+        public readonly uint ActiveTheme;
+
+        /// <summary>Active display dimming brightness percentage (`10..100`).</summary>
+        public readonly uint Brightness;
+
+        /// <summary>Configured toast notification duration in seconds (`2..15`).</summary>
+        public readonly uint NotificationSeconds;
+
+        /// <summary>True when Do Not Disturb suppresses live toast overlays.</summary>
+        public readonly bool DoNotDisturb;
+
+        /// <summary>Active local IPv4 address in host byte order, or 0 when offline.</summary>
+        public readonly uint NetIpv4;
+
+        /// <summary>Active NIC kind identifier (`InputNetworkProtocol.NicKind*`).</summary>
+        public readonly uint NetNicKind;
+
+        /// <summary>True when optional `SVC.WIFI` responded to status queries.</summary>
+        public readonly bool WifiInstalled;
+
+        /// <summary>Active Wi-Fi station state code reported by `SVC.WIFI`.</summary>
+        public readonly uint WifiState;
+
+        /// <summary>Initializes a decoded shell preferences snapshot.</summary>
+        /// <param name="activeTheme">Active theme identifier (`0..2`).</param>
+        /// <param name="brightness">Display brightness (`10..100`).</param>
+        /// <param name="notificationSeconds">Toast duration in seconds (`2..15`).</param>
+        /// <param name="doNotDisturb">True when Do Not Disturb is active.</param>
+        /// <param name="netIpv4">Active IPv4 address.</param>
+        /// <param name="netNicKind">Active NIC kind identifier.</param>
+        /// <param name="wifiInstalled">True when Wi-Fi service is present.</param>
+        /// <param name="wifiState">Wi-Fi station state code.</param>
+        public BasaltShellPrefs(
+            uint activeTheme,
+            uint brightness,
+            uint notificationSeconds,
+            bool doNotDisturb,
+            uint netIpv4,
+            uint netNicKind,
+            bool wifiInstalled,
+            uint wifiState)
+        {
+            ActiveTheme = activeTheme;
+            Brightness = brightness;
+            NotificationSeconds = notificationSeconds;
+            DoNotDisturb = doNotDisturb;
+            NetIpv4 = netIpv4;
+            NetNicKind = netNicKind;
+            WifiInstalled = wifiInstalled;
+            WifiState = wifiState;
+        }
+
+        /// <summary>Unpacks a <see cref="BasaltShellPrefs"/> from a `ShellOpQueryPrefs` <see cref="RpcReply"/>.</summary>
+        /// <param name="reply">Reply returned by `ShellOpQueryPrefs`.</param>
+        /// <returns>Decoded shell preferences snapshot.</returns>
+        public static BasaltShellPrefs FromRpcReply(RpcReply reply)
+            => new BasaltShellPrefs(
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res0),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res0),
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res1),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res1) != 0U,
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res2),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res2),
+                VulkanCapsuleProtocol.UnpackHighU32(reply.Res3) != 0U,
+                VulkanCapsuleProtocol.UnpackLowU32(reply.Res3));
     }
 }

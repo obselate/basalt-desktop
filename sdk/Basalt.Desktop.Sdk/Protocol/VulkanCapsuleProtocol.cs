@@ -26,8 +26,26 @@ namespace Basalt.Desktop.Sdk
         /// <summary>UI.SHELL RPC opcode updating and persisting the active desktop chrome theme preset.</summary>
         public const uint ShellOpSetTheme = 2U;
 
-        /// <summary>UI.SHELL RPC opcode opening or focusing a built-in shell window (1=Session, 2=Windows Inspector).</summary>
+        /// <summary>UI.SHELL RPC opcode opening or focusing a built-in shell surface (`1`=Start, `2`=Workspaces, `3`=Quick Settings).</summary>
         public const uint ShellOpToggleWindow = 3U;
+
+        /// <summary>UI.SHELL RPC opcode querying persisted desktop preferences (theme, brightness, toast duration, DND, and cached network state).</summary>
+        public const uint ShellOpQueryPrefs = 4U;
+
+        /// <summary>UI.SHELL RPC opcode updating persisted desktop preferences (`arg0`=brightness 0=keep/20..100, `arg1`=toast seconds 0=keep/2..15, `arg2`=DND 0=keep/1=off/2=on).</summary>
+        public const uint ShellOpSetPrefs = 5U;
+
+        /// <summary>UI.SHELL RPC opcode returning a read-only server-allocated VMO snapshot of registered Supervisor services.</summary>
+        public const uint ShellOpListServices = 6U;
+
+        /// <summary>UI.SHELL RPC opcode returning a read-only server-allocated VMO snapshot of installed `.bpkg` package summaries.</summary>
+        public const uint ShellOpListPackages = 7U;
+
+        /// <summary>UI.SHELL RPC opcode returning a read-only server-allocated VMO snapshot of active `UI.COMP` window records.</summary>
+        public const uint ShellOpListWindows = 8U;
+
+        /// <summary>UI.SHELL RPC opcode refreshing and querying live `NET.IP` and optional `SVC.WIFI` status.</summary>
+        public const uint ShellOpQueryNetwork = 9U;
 
         /// <summary>GPU backend identifier indicating live hardware virtio-gpu-pci under Intel VT-d DMA and MSI-X.</summary>
         public const uint GpuBackendVirtioVtd = 1U;
@@ -358,6 +376,9 @@ namespace Basalt.Desktop.Sdk
 
         /// <summary>Workspace management sub-operation removing an empty workspace.</summary>
         public const uint WorkspaceOpRemoveEmpty = 5U;
+
+        /// <summary>Workspace management sub-operation querying the active workspace at zero-based ordinal rank <c>arg0</c> across sparse workspace identifiers.</summary>
+        public const uint WorkspaceOpQueryAt = 6U;
 
         /// <summary>Flush split axis selecting the shared vertical column divider.</summary>
         public const uint FlushAxisVertical = 0U;

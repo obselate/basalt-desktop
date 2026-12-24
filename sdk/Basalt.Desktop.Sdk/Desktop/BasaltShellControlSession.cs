@@ -342,6 +342,28 @@ namespace Basalt.Desktop.Sdk
             return _session.Call(VulkanCapsuleProtocol.CompOpManageWorkspace, VulkanCapsuleProtocol.WorkspaceOpRemoveEmpty, workspaceId).Status;
         }
 
+        /// <summary>Queries the active linked workspace at zero-based ordinal <paramref name="rank"/> without assuming contiguous workspace IDs.</summary>
+        /// <param name="rank">Zero-based active workspace ordinal (`0..workspaceCount-1`).</param>
+        /// <param name="info">Receives the decoded workspace metadata record.</param>
+        /// <param name="workspaceCount">Receives the total number of active workspaces.</param>
+        /// <returns>Signed RPC status code (0 on success, or `RpcErrNotFound` when <paramref name="rank"/> is out of range).</returns>
+        public int QueryWorkspaceAt(uint rank, out BasaltWorkspaceInfo info, out uint workspaceCount)
+        {
+            info = default;
+            workspaceCount = 0U;
+            if (_session == null || !_session.IsConnected)
+            {
+                return SipServiceProtocol.RpcErrInvalid;
+            }
+            RpcReply reply = _session.Call(VulkanCapsuleProtocol.CompOpManageWorkspace, VulkanCapsuleProtocol.WorkspaceOpQueryAt, rank);
+            if (!reply.IsOk)
+            {
+                return reply.Status;
+            }
+            info = BasaltWorkspaceInfo.FromRpcReply(reply, out workspaceCount);
+            return SipServiceProtocol.RpcOk;
+        }
+
         /// <summary>Adjusts or centers a Flush split divider in the active workspace.</summary>
         /// <param name="axis">Axis selector (`VulkanCapsuleProtocol.FlushAxis*`).</param>
         /// <param name="value">Signed pixel position or percent step when <paramref name="isPercentStep"/> is true.</param>

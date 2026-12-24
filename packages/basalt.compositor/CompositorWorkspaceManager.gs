@@ -475,6 +475,52 @@ public shared class CompositorWorkspaceManager {
         outR3 = _wsName1[idx]
     }
 
+    /// Queries metadata for the active linked workspace at zero-based ordinal <paramref name="rank"/> without assuming contiguous workspace IDs.
+    /// @param rank Zero-based ordinal index (`0..CountWorkspaces()-1`).
+    /// @param outR0 Receives packed `(workspaceCount << 32) | workspaceId`.
+    /// @param outR1 Receives packed `(isActive << 32) | lastFocusedWinId`.
+    /// @param outR2 Receives ASCII name word 0.
+    /// @param outR3 Receives ASCII name word 1.
+    /// @returns RpcOk on success, or RpcErrNotFound when <paramref name="rank"/> is out of range.
+    public func QueryWorkspaceAt(
+        rank uint32,
+        out outR0 uint64,
+        out outR1 uint64,
+        out outR2 uint64,
+        out outR3 uint64
+    ) int32 {
+        outR0 = 0UL
+        outR1 = 0UL
+        outR2 = 0UL
+        outR3 = 0UL
+        let count = CountWorkspaces()
+        if rank >= count {
+            return SipServiceProtocol.RpcErrNotFound
+        }
+        var seen uint32 = 0U
+        var i int32 = 0
+        while i < WorkspaceCapacity {
+            if _wsActive[i] != 0U {
+                if seen == rank {
+                    let wsId = uint32(i)
+                    let isAct = if wsId == ActiveWorkspace {
+                        1UL
+                    } else {
+                        0UL
+                    }
+                    outR0 = (uint64(count) << 32) | uint64(wsId)
+                    outR1 = (isAct << 32) | uint64(_wsLastFocused[i])
+                    outR2 = _wsName0[i]
+                    outR3 = _wsName1[i]
+                    return SipServiceProtocol.RpcOk
+                }
+                seen = seen + 1U
+            }
+            i = i + 1
+        }
+        return SipServiceProtocol.RpcErrNotFound
+    }
+
     /// Creates a new linked workspace carrying an optional inline ASCII name, growing the workspace table dynamically as needed.
     /// @param name0 Inline ASCII name word 0.
     /// @param name1 Inline ASCII name word 1.

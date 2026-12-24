@@ -1,0 +1,11 @@
+{
+  "id": "basalt.terminal",
+  "version": "0.1.1",
+  "kind": "app",
+  "profile": "zero-gc",
+  "auto_start": false,
+  "project": "Basalt.App.Terminal.gsproj",
+  "output_exe": "TERMINAL.EXE",
+  "capabilities": ["ui.window", "storage.app"],
+  "requires": ["basalt.compositor"]
+}
