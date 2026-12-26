@@ -15,13 +15,13 @@
     <Optimize>true</Optimize>
     <DebugType>none</DebugType>
     <PackageId>Basalt.Desktop.Sdk</PackageId>
-    <Version Condition="'$(Version)' == ''">0.1.1-dev</Version>
+    <Version Condition="'$(Version)' == ''">0.1.2-dev</Version>
     <Authors>Basalt OS</Authors>
     <Description>Desktop windowing, compositor IPC, GPU command capsule, and 2D canvas SDK for Basalt OS Ring-3 applications and desktop services.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/obselate/basalt-desktop</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Basalt.Sdk" Version="0.1.1" />
+    <PackageReference Include="Basalt.Sdk" Version="0.1.3" />
   </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
 {
   "id": "basalt.shell",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "kind": "service",
   "profile": "zero-gc",
   "service_tag": "UI.SHELL",

@@ -57,7 +57,7 @@ static partial class DesktopReleaseScript
 
     private static int RunVerify(string repoRoot, Options opts)
     {
-        string version = string.IsNullOrWhiteSpace(opts.Version) ? "0.1.1-verify" : NormalizeVersion(opts.Version);
+        string version = string.IsNullOrWhiteSpace(opts.Version) ? "0.1.2-verify" : NormalizeVersion(opts.Version);
         string cli = ResolveBasaltSdkExe(opts.BasaltSdkExe);
         RunHostTestsAndLint(repoRoot);
 
