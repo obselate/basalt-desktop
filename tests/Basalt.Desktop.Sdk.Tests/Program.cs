@@ -24,6 +24,7 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyPrivilegeApiSplit();
                 VerifyCanvasAlphaBlendingAndShapes();
                 VerifyCompleteAsciiFontAndText();
+                VerifyVectorPrimitivesAndIcons();
                 Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
                 return 0;
             }
@@ -430,6 +431,99 @@ namespace Basalt.Desktop.Sdk.Tests
             }
             Assert(nonZero > 30, $"Punctuation + lowercase DrawTextAa over transparent canvas emitted too few pixels ({nonZero})");
             Assert(fromString[0] == 0U, "Untouched transparent background pixel must stay alpha 0");
+        }
+
+        /// <summary>Verifies integer vector primitives, Basalt three-column mark coverage, package icon resolution, all 8 app icons, and all 26 line glyphs.</summary>
+        private static void VerifyVectorPrimitivesAndIcons()
+        {
+            uint[] canvas = new uint[40 * 40];
+            BasaltDesktopCanvas.FillCircle(canvas, 40U, 40U, 20, 20, 10U, 2U, 0xFF204080U, 0xFFFFFFFFU);
+            Assert(canvas[0] == 0U, "FillCircle corner must remain transparent");
+            Assert(canvas[(20 * 40) + 20] == 0xFF204080U, "FillCircle center fill mismatch");
+            Assert(canvas[(20 * 40) + 11] == 0xFFFFFFFFU, "FillCircle border ring mismatch");
+
+            Array.Clear(canvas, 0, canvas.Length);
+            BasaltDesktopCanvas.DrawLineAa(canvas, 40U, 40U, 4, 4, 35, 35, 512U, 0xFFD97736U);
+            Assert(canvas[(20 * 40) + 20] != 0U && canvas[39] == 0U, "DrawLineAa diagonal pixels mismatch");
+
+            Array.Clear(canvas, 0, canvas.Length);
+            BasaltDesktopCanvas.DrawCircleStrokeAa(canvas, 40U, 40U, 20, 20, 10U * 256U, 512U, 0xFFFFFFFFU);
+            Assert(canvas[(20 * 40) + 20] == 0U && canvas[(20 * 40) + 10] != 0U, "DrawCircleStrokeAa ring mismatch");
+
+            Array.Clear(canvas, 0, canvas.Length);
+            BasaltDesktopCanvas.FillConvexQuadAa(canvas, 40U, 40U, 8, 8, 32, 6, 32, 34, 8, 30, 0xFFF1F3F5U);
+            Assert(canvas[(20 * 40) + 20] == 0xFFF1F3F5U && canvas[0] == 0U, "FillConvexQuadAa interior/corner mismatch");
+
+            Assert(BasaltDesktopIcons.ResolveAppIcon("Basalt.Files") == BasaltAppIconKind.Files, "ResolveAppIcon Files mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.terminal") == BasaltAppIconKind.Terminal, "ResolveAppIcon Terminal mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.sysmon") == BasaltAppIconKind.Monitor, "ResolveAppIcon Monitor mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.settings") == BasaltAppIconKind.Settings, "ResolveAppIcon Settings mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.notes") == BasaltAppIconKind.Notes, "ResolveAppIcon Notes mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.photos") == BasaltAppIconKind.Photos, "ResolveAppIcon Photos mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.calculator") == BasaltAppIconKind.Calculator, "ResolveAppIcon Calculator mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("vendor.unknown") == BasaltAppIconKind.Generic, "ResolveAppIcon Generic fallback mismatch");
+            byte[] idBytes = Encoding.ASCII.GetBytes("BASALT.SYSMON");
+            Assert(BasaltDesktopIcons.ResolveAppIcon(idBytes, 0, idBytes.Length) == BasaltAppIconKind.Monitor, "ResolveAppIcon byte[] mismatch");
+
+            uint[] mark = new uint[32 * 32];
+            BasaltDesktopIcons.DrawBasaltMark(mark, 32U, 32U, 0, 0, 32U, 0xFFD97736U);
+            int markNonZero = 0;
+            for (int i = 0; i < mark.Length; i++)
+            {
+                if (mark[i] != 0U)
+                {
+                    markNonZero++;
+                }
+            }
+            Assert(markNonZero > 200 && mark[0] == 0U, $"Basalt mark coverage unexpected ({markNonZero})");
+            Assert(BasaltDesktopIcons.SampleBasaltMarkCoverage(15U, 15U, 32U) == 255U, "Center column of Basalt mark must be opaque");
+            Assert(BasaltDesktopIcons.SampleBasaltMarkCoverage(10U, 15U, 32U) == 0U, "Gap between Basalt mark columns must be transparent");
+
+            ulong[] appChecksums = new ulong[8];
+            uint[] iconBuf = new uint[36 * 36];
+            for (uint k = 0U; k < 8U; k++)
+            {
+                Array.Clear(iconBuf, 0, iconBuf.Length);
+                BasaltDesktopIcons.DrawAppIcon(iconBuf, 36U, 36U, 0, 0, 36U, (BasaltAppIconKind)k);
+                int lit = 0;
+                ulong hash = 14695981039346656037UL;
+                for (int i = 0; i < iconBuf.Length; i++)
+                {
+                    if (iconBuf[i] != 0U)
+                    {
+                        lit++;
+                    }
+                    hash = (hash ^ iconBuf[i]) * 1099511628211UL;
+                }
+                Assert(lit > 300, $"App icon {k} emitted too few pixels ({lit})");
+                Assert(iconBuf[0] == 0U, $"App icon {k} top-left corner must stay transparent");
+                for (uint prev = 0U; prev < k; prev++)
+                {
+                    Assert(appChecksums[prev] != hash, $"App icon {k} collided with icon {prev}");
+                }
+                appChecksums[k] = hash;
+            }
+
+            ulong[] glyphChecksums = new ulong[26];
+            uint[] glyphBuf = new uint[24 * 24];
+            for (uint g = 0U; g < 26U; g++)
+            {
+                Array.Clear(glyphBuf, 0, glyphBuf.Length);
+                BasaltDesktopIcons.DrawGlyph(glyphBuf, 24U, 24U, 0, 0, 24U, (BasaltGlyphKind)g, 0xFFF1F3F5U);
+                int lit = 0;
+                ulong hash = 14695981039346656037UL;
+                for (int i = 0; i < glyphBuf.Length; i++)
+                {
+                    if (glyphBuf[i] != 0U)
+                    {
+                        lit++;
+                    }
+                    hash = (hash ^ glyphBuf[i]) * 1099511628211UL;
+                }
+                Assert(lit > 20, $"Line glyph {g} emitted too few pixels ({lit})");
+                glyphChecksums[g] = hash;
+            }
+            Assert(glyphChecksums[(int)BasaltGlyphKind.Bell] != glyphChecksums[(int)BasaltGlyphKind.Power], "Distinct glyphs must differ");
         }
 
         /// <summary>Asserts a Boolean invariant and throws on failure.</summary>
