@@ -512,7 +512,7 @@ public class FilesApp {
                 win,
                 int32(pad),
                 int32(listTop + (4U * s)),
-                "(empty - press N or M)",
+                "Empty folder (scoped /apps/basalt.files)",
                 _theme.TextMuted,
                 s
             )

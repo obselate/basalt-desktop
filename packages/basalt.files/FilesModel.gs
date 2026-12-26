@@ -120,6 +120,34 @@ public class FilesModel {
             BasaltDesktopFormat.AppendLiteral(PathBuf, ref PathLen, PathBuf.Length, "/data")
         }
         Refresh(fs)
+        if EntryCount == 0 {
+            SeedStarterEntries(fs)
+            Refresh(fs)
+        }
+    }
+
+    /// Seeds a starter `Notes` folder and `Welcome.txt` when the scoped app directory is empty on first launch.
+    /// @param fs Scoped filesystem facade.
+    private func SeedStarterEntries(fs BasaltFs) void {
+        let dirName = [16]uint8{}
+        var dirNameLen int32 = 0
+        BasaltDesktopFormat.AppendLiteral(dirName, ref dirNameLen, dirName.Length, "Notes")
+        var created uint32 = 0U
+        let _ = BasaltDesktopFs.MkdirSlice(fs, CurInode, dirName, 0, dirNameLen, out created)
+
+        let fileName = [16]uint8{}
+        var fileNameLen int32 = 0
+        BasaltDesktopFormat.AppendLiteral(fileName, ref fileNameLen, fileName.Length, "Welcome.txt")
+        let body = [224]uint8{}
+        var bodyLen int32 = 0
+        BasaltDesktopFormat.AppendLiteral(
+            body,
+            ref bodyLen,
+            body.Length,
+            "Welcome to Basalt Files.\nThis app runs inside its storage.app sandbox (/apps/basalt.files/data).\nUse File or Dir to create items persisted on BasaltFS.\n"
+        )
+        let _ = BasaltDesktopFs.WriteFileSlice(fs, CurInode, fileName, 0, fileNameLen, body, 0, bodyLen)
+        let _ = fs.Sync()
     }
 
     /// Reads all paginated entries of <see cref="CurInode"/> via `ListDirRaw` and `BasaltFs.TryDecodeDirEntry`.

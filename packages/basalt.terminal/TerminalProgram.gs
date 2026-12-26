@@ -237,9 +237,47 @@ public class TerminalApp {
             }
         }
         LoadHistory(fs, tab)
+        if fs != nil && _tabCount == 0 {
+            SeedStarterReadme(fs, tab.CwdInode)
+        }
         _tabs[_tabCount] = tab
         _activeTab = _tabCount
         _tabCount = _tabCount + 1
+    }
+
+    /// Seeds a concise `readme.txt` inside the scoped terminal directory when completely empty.
+    /// @param fs Scoped filesystem facade.
+    /// @param dirInode Active directory inode.
+    private func SeedStarterReadme(fs BasaltFs, dirInode uint32) void {
+        let dirBuf = [4096]uint8{}
+        var count uint32 = 0U
+        var nextCursor uint64 = 0UL
+        if fs.ListDirRaw(dirInode, 0UL, dirBuf, out count, out nextCursor) != SipServiceProtocol.RpcOk || count != 0U {
+            return
+        }
+        let body = [160]uint8{}
+        var bodyLen int32 = 0
+        BasaltDesktopFormat.AppendLiteral(
+            body,
+            ref bodyLen,
+            body.Length,
+            "Basalt Terminal sandbox (/apps/basalt.terminal).\nTry: help, file list, system display, service list.\n"
+        )
+        let name = [16]uint8{}
+        var nameLen int32 = 0
+        BasaltDesktopFormat.AppendLiteral(name, ref nameLen, name.Length, "readme.txt")
+        if BasaltDesktopFs.WriteFileSlice(
+            fs,
+            dirInode,
+            name,
+            0,
+            nameLen,
+            body,
+            0,
+            bodyLen
+        ) == SipServiceProtocol.RpcOk {
+            let _ = fs.Sync()
+        }
     }
 
     /// Closes the currently active tab; sets <paramref name="running"/> false when closing the last tab.

@@ -651,6 +651,68 @@ public shared class CompositorScene {
         }
         CompositorWorkspaceManager.InitWindow(slot)
         CompositorLayoutEngine.InitWindow(slot, x, y, w, h)
+        if InteractiveMode && (winFlags & VulkanCapsuleProtocol.WindowFlagChromeless) == 0U {
+            var maxNormalZ uint32 = 0U
+            var k int32 = 0
+            while k < WindowCapacity {
+                if k != slot &&
+                    _winActive[k] != 0U &&
+                    (_winFlags[k] & VulkanCapsuleProtocol.WindowFlagChromeless) == 0U {
+                    if _winZ[k] > maxNormalZ {
+                        maxNormalZ = _winZ[k]
+                    }
+                }
+                k = k + 1
+            }
+            if maxNormalZ >= 0xFFFFFFF0U {
+                NormalizeZOrders()
+                maxNormalZ = 0U
+                k = 0
+                while k < WindowCapacity {
+                    if k != slot &&
+                        _winActive[k] != 0U &&
+                        (_winFlags[k] & VulkanCapsuleProtocol.WindowFlagChromeless) == 0U {
+                        if _winZ[k] > maxNormalZ {
+                            maxNormalZ = _winZ[k]
+                        }
+                    }
+                    k = k + 1
+                }
+            }
+            _winZ[slot] = maxNormalZ + 1U
+            if CompositorWorkspaceManager.GetActiveTrustedOverlaySlot() < 0 {
+                let prevFocused = FocusedWindowId
+                FocusedWindowId = assignedId
+                if prevFocused != 0U && prevFocused != assignedId {
+                    if CapturedWinId == prevFocused {
+                        let _ = ReleasePointerCapture()
+                    }
+                    let prevSlot = FindWindowSlot(prevFocused)
+                    if prevSlot >= 0 {
+                        MarkWindowChromeDirty(prevSlot)
+                        CompositorEventHub.Enqueue(
+                            _winOwner[prevSlot],
+                            prevFocused,
+                            VulkanCapsuleProtocol.CompEventFocusChanged,
+                            0U,
+                            0U,
+                            0U,
+                            0U
+                        )
+                    }
+                }
+                CompositorEventHub.Enqueue(
+                    sessionIdx,
+                    assignedId,
+                    VulkanCapsuleProtocol.CompEventFocusChanged,
+                    1U,
+                    0U,
+                    0U,
+                    0U
+                )
+                CompositorWorkspaceManager.TouchFocus(slot)
+            }
+        }
         RebuildZOrder()
         MarkWindowChromeDirty(slot)
         outWinId = assignedId
@@ -1380,7 +1442,10 @@ public shared class CompositorScene {
             CompositorLayoutEngine.UpdateFloatingBounds(slot, clampedX, clampedY, _winW[slot], _winH[slot])
         }
         MarkWindowChromeDirty(slot)
-        if moved {
+        let suppressDuringDrag = InteractiveMode &&
+            CompositorLayoutEngine.DragMode == CompositorLayoutEngine.DragMove &&
+            CompositorLayoutEngine.DragSlot == slot
+        if moved && !suppressDuringDrag {
             CompositorEventHub.Enqueue(
                 _winOwner[slot],
                 winId,
@@ -1706,40 +1771,102 @@ public shared class CompositorScene {
     ) void {
         let dirtyW = scX1 - scX0
         let dirtyH = scY1 - scY0
+        let activeWs = CompositorWorkspaceManager.ActiveWorkspace
+        let trustedSlot = if InteractiveMode {
+            CompositorWorkspaceManager.GetActiveTrustedOverlaySlot()
+        } else {
+            -1
+        }
+        let hideOpenEdge = InteractiveMode && CompositorLayoutEngine.ShouldHideOpenEdge(activeWs)
+        var startIdx int32 = 0
+        var occluded = false
+        if InteractiveMode {
+            var scan = _activeWinCount - 1
+            while scan >= 0 {
+                let s = _zSortedSlots[scan]
+                let wf = _winFlags[s]
+                let isOverlay = (
+                    wf & (VulkanCapsuleProtocol.WindowFlagTrustedOverlay | VulkanCapsuleProtocol.WindowFlagShellOverlay)
+                ) != 0U
+                let visible = (isOverlay || CompositorWorkspaceManager.GetWindowWorkspace(s) == activeWs) &&
+                    CompositorLayoutEngine.GetWindowState(s) != VulkanCapsuleProtocol.WindowStateMinimized &&
+                    !((wf & VulkanCapsuleProtocol.WindowFlagShellOverlay) != 0U && hideOpenEdge)
+                if visible &&
+                    _winGpuImg[s] != 0U &&
+                    (wf & VulkanCapsuleProtocol.WindowFlagTransparent) == 0U &&
+                    s != trustedSlot &&
+                    CompositorWorkspaceManager.GetBlockingModalSlot(s) < 0 {
+                    let bw = if _winSurfW[s] > 0U && _winSurfW[s] < _winW[s] {
+                        _winSurfW[s]
+                    } else {
+                        _winW[s]
+                    }
+                    let bh = if _winSurfH[s] > 0U && _winSurfH[s] < _winH[s] {
+                        _winSurfH[s]
+                    } else {
+                        _winH[s]
+                    }
+                    if _winX[s] <= scX0 && _winY[s] <= scY0 && (_winX[s] + bw) >= scX1 && (_winY[s] + bh) >= scY1 {
+                        startIdx = scan
+                        occluded = true
+                        break
+                    }
+                }
+                scan = scan - 1
+            }
+        }
         if InteractiveMode {
             if (cursor + 24UL) <= CmdBufWriteLimit {
                 cursor = VulkanCapsuleProtocol.WriteCmdSetScissor(_cmdBufAddr, cursor, scX0, scY0, dirtyW, dirtyH)
             }
-            if _wallpaperGpuImg != 0U && (cursor + 56UL) <= CmdBufWriteLimit {
-                cursor = VulkanCapsuleProtocol.WriteCmdBlitImageScaled(
-                    _cmdBufAddr,
-                    cursor,
-                    _wallpaperGpuImg,
-                    VulkanCapsuleProtocol.VkBlendOpaque,
-                    VulkanCapsuleProtocol.VkFilterBilinear,
-                    0U,
-                    0U,
-                    _wallpaperW,
-                    _wallpaperH,
-                    0,
-                    0,
-                    ActiveWidth,
-                    ActiveHeight,
-                    0xFFFFFFFFU
-                )
-            } else if (cursor + 48UL) <= CmdBufWriteLimit {
-                cursor = VulkanCapsuleProtocol.WriteCmdDrawLinearGradientRect(
-                    _cmdBufAddr,
-                    cursor,
-                    0,
-                    0,
-                    ActiveWidth,
-                    ActiveHeight,
-                    CompositorTheme.WallpaperTop(),
-                    CompositorTheme.WallpaperBottom(),
-                    0U,
-                    0U
-                )
+            if !occluded {
+                if _wallpaperGpuImg != 0U &&
+                    _wallpaperW == ActiveWidth &&
+                    _wallpaperH == ActiveHeight &&
+                    (cursor + 40UL) <= CmdBufWriteLimit {
+                    cursor = VulkanCapsuleProtocol.WriteCmdBlitImage(
+                        _cmdBufAddr,
+                        cursor,
+                        _wallpaperGpuImg,
+                        VulkanCapsuleProtocol.VkBlendOpaque,
+                        scX0,
+                        scY0,
+                        scX0,
+                        scY0,
+                        dirtyW,
+                        dirtyH
+                    )
+                } else if _wallpaperGpuImg != 0U && (cursor + 56UL) <= CmdBufWriteLimit {
+                    cursor = VulkanCapsuleProtocol.WriteCmdBlitImageScaled(
+                        _cmdBufAddr,
+                        cursor,
+                        _wallpaperGpuImg,
+                        VulkanCapsuleProtocol.VkBlendOpaque,
+                        VulkanCapsuleProtocol.VkFilterBilinear,
+                        0U,
+                        0U,
+                        _wallpaperW,
+                        _wallpaperH,
+                        0,
+                        0,
+                        ActiveWidth,
+                        ActiveHeight,
+                        0xFFFFFFFFU
+                    )
+                } else if (cursor + 48UL) <= CmdBufWriteLimit {
+                    cursor = VulkanCapsuleProtocol.WriteCmdDrawLinearGradientRect(
+                        _cmdBufAddr,
+                        cursor,
+                        0,
+                        0,
+                        ActiveWidth,
+                        ActiveHeight,
+                        CompositorTheme.WallpaperTop(),
+                        CompositorTheme.WallpaperBottom(),
+                        0U,
+                        0U
+                    )
+                }
             }
         } else {
             let bgColor = 0xFF141A24U
@@ -1758,13 +1885,6 @@ public shared class CompositorScene {
             EmitClippedClearRect(ref cursor, 0U, 23U, ActiveWidth, 1U, scX0, scY0, scX1, scY1, 0xFF38BDF8U)
         }
 
-        let activeWs = CompositorWorkspaceManager.ActiveWorkspace
-        let trustedSlot = if InteractiveMode {
-            CompositorWorkspaceManager.GetActiveTrustedOverlaySlot()
-        } else {
-            -1
-        }
-        let hideOpenEdge = InteractiveMode && CompositorLayoutEngine.ShouldHideOpenEdge(activeWs)
         let borderPx = if InteractiveMode {
             CompositorInlineChrome.BorderPx(UiScale)
         } else {
@@ -1777,7 +1897,7 @@ public shared class CompositorScene {
         }
         let chromeTop = titleBarH + borderPx
 
-        var idx int32 = 0
+        var idx = startIdx
         while idx < _activeWinCount {
             let slot = _zSortedSlots[idx]
             idx = idx + 1
@@ -2828,15 +2948,29 @@ public shared class CompositorScene {
     /// Allocates and renders the procedural Fissure columnar basalt wallpaper VMO sized to at most 480x270.
     /// @returns True when created and rendered cleanly.
     private func CreateWallpaperVmo() bool {
-        let wpW = if ActiveWidth < 480U {
+        if TryCreateWallpaperAtSize(ActiveWidth, ActiveHeight) {
+            return true
+        }
+        let fbW = if ActiveWidth < 480U {
             ActiveWidth
         } else {
             480U
         }
-        let wpH = if ActiveHeight < 270U {
+        let fbH = if ActiveHeight < 270U {
             ActiveHeight
         } else {
             270U
+        }
+        return TryCreateWallpaperAtSize(fbW, fbH)
+    }
+
+    /// Allocates and renders the procedural Fissure wallpaper VMO at the requested dimensions.
+    /// @param wpW Target wallpaper width in pixels.
+    /// @param wpH Target wallpaper height in pixels.
+    /// @returns True when allocation and rendering succeeded.
+    private func TryCreateWallpaperAtSize(wpW uint32, wpH uint32) bool {
+        if wpW == 0U || wpH == 0U {
+            return false
         }
         let bytes = ((uint64(wpW) * 4UL * uint64(wpH)) + 4095UL) & 0xFFFFFFFFFFFFF000UL
         let scratchVa = BasaltVaAllocator.Allocate(bytes)
@@ -3093,15 +3227,69 @@ public shared class CompositorScene {
         }
 
         if InteractiveMode && !leftNow && CompositorLayoutEngine.DragMode != CompositorLayoutEngine.DragNone {
+            let wasDivider = CompositorLayoutEngine.DragMode == CompositorLayoutEngine.DragDivider
+            let wasMove = CompositorLayoutEngine.DragMode == CompositorLayoutEngine.DragMove
+            let releasedSlot = CompositorLayoutEngine.DragSlot
+            let hadPreview = CompositorLayoutEngine.PreviewValid
+            let prevPX = CompositorLayoutEngine.PreviewX
+            let prevPY = CompositorLayoutEngine.PreviewY
+            let prevPW = CompositorLayoutEngine.PreviewW
+            let prevPH = CompositorLayoutEngine.PreviewH
             CompositorLayoutEngine.FinishActiveDrag()
             _dragSlot = -1
-            MarkFullScreenDirty()
+            if wasMove && !hadPreview && releasedSlot >= 0 && IsWindowActive(releasedSlot) {
+                CompositorEventHub.Enqueue(
+                    _winOwner[releasedSlot],
+                    _winId[releasedSlot],
+                    VulkanCapsuleProtocol.CompEventMoved,
+                    _winX[releasedSlot],
+                    _winY[releasedSlot],
+                    0U,
+                    0U
+                )
+            }
+            if wasDivider {
+                MarkFullScreenDirty()
+            } else {
+                if hadPreview && prevPW > 0U && prevPH > 0U {
+                    MarkRectDirty(prevPX, prevPY, prevPX + prevPW, prevPY + prevPH)
+                }
+                if releasedSlot >= 0 && IsWindowActive(releasedSlot) {
+                    MarkWindowChromeDirty(releasedSlot)
+                }
+            }
         } else if InteractiveMode && !leftNow {
             _dragSlot = -1
         }
         if InteractiveMode && leftNow && CompositorLayoutEngine.DragMode != CompositorLayoutEngine.DragNone {
+            let activeDragMode = CompositorLayoutEngine.DragMode
+            let wasPreview = CompositorLayoutEngine.PreviewValid
+            let prevPX = CompositorLayoutEngine.PreviewX
+            let prevPY = CompositorLayoutEngine.PreviewY
+            let prevPW = CompositorLayoutEngine.PreviewW
+            let prevPH = CompositorLayoutEngine.PreviewH
             CompositorLayoutEngine.UpdateActiveDrag(CursorX, CursorY)
-            MarkFullScreenDirty()
+            if activeDragMode == CompositorLayoutEngine.DragDivider {
+                MarkFullScreenDirty()
+            } else {
+                let nowPreview = CompositorLayoutEngine.PreviewValid
+                let curPX = CompositorLayoutEngine.PreviewX
+                let curPY = CompositorLayoutEngine.PreviewY
+                let curPW = CompositorLayoutEngine.PreviewW
+                let curPH = CompositorLayoutEngine.PreviewH
+                if wasPreview != nowPreview ||
+                    prevPX != curPX ||
+                    prevPY != curPY ||
+                    prevPW != curPW ||
+                    prevPH != curPH {
+                    if wasPreview && prevPW > 0U && prevPH > 0U {
+                        MarkRectDirty(prevPX, prevPY, prevPX + prevPW, prevPY + prevPH)
+                    }
+                    if nowPreview && curPW > 0U && curPH > 0U {
+                        MarkRectDirty(curPX, curPY, curPX + curPW, curPY + curPH)
+                    }
+                }
+            }
             outFocusedWinId = FocusedWindowId
             outTopZ = 0U
             outHitWinId = if CompositorLayoutEngine.DragSlot >= 0 {

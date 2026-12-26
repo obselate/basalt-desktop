@@ -84,7 +84,7 @@ public class TerminalTab {
     public func ResetScrollback() void {
         LineTotal = 0
         ScrollBack = 0
-        PushLiteral("Basalt Terminal ready. Type 'help' for commands.")
+        PushLiteral("Basalt Terminal ready (scoped /apps/basalt.terminal). Type 'help' or 'file list'.")
     }
 
     /// Appends a literal ASCII line to the circular scrollback ring.

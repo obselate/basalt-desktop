@@ -85,67 +85,98 @@ public class TerminalCommandEngine {
         while argStart < end && tab.Input[argStart] == 32U {
             argStart = argStart + 1
         }
+        var verbEnd = argStart
+        while verbEnd < end && tab.Input[verbEnd] != 32U {
+            verbEnd = verbEnd + 1
+        }
+        let verbLen = verbEnd - argStart
+        var subStart = verbEnd
+        while subStart < end && tab.Input[subStart] == 32U {
+            subStart = subStart + 1
+        }
+        let subLen = end - subStart
         let argLen = end - argStart
 
         if MatchCmd(tab.Input, start, cmdLen, "clear") {
             tab.ResetScrollback()
         } else if MatchCmd(tab.Input, start, cmdLen, "help") {
-            tab.PushLiteral(
-                "FS:  pwd  ls  cd <dir|..|/>  cat <f>  write <f> <txt>  mkdir <d>  rm <f>  rmdir <d>  stat <p>  sync"
-            )
-            tab.PushLiteral(
-                "SYS: help  clear  echo  uname  clock  display  services  pkgs  windows  clip  pick  perm  history  exit"
-            )
+            tab.PushLiteral("Nouns: file (list cd read write mkdir remove stat)  volume (sync)")
+            tab.PushLiteral("       service (list)  pkg (list)  window (list)  system (info clock display)")
+            tab.PushLiteral("       shell (clip pick perm)  |  help  clear  echo  history  exit")
         } else if MatchCmd(tab.Input, start, cmdLen, "exit") {
             running = false
-        } else if MatchCmd(tab.Input, start, cmdLen, "uname") {
-            tab.PushLiteral("Basalt OS Ring-3 Terminal (ZeroCore NativeAOT)")
         } else if MatchCmd(tab.Input, start, cmdLen, "echo") {
             if argLen > 0 {
                 tab.PushSlice(tab.Input, argStart, argLen)
             } else {
                 tab.PushLiteral("")
             }
-        } else if MatchCmd(tab.Input, start, cmdLen, "clock") || MatchCmd(tab.Input, start, cmdLen, "date") {
-            RunClock(tab)
-        } else if MatchCmd(tab.Input, start, cmdLen, "display") {
-            RunDisplay(tab, desktop)
-        } else if MatchCmd(tab.Input, start, cmdLen, "pwd") {
-            tab.PushSlice(tab.CwdPath, 0, tab.CwdPathLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "ls") {
-            RunLs(tab, app.AppFs)
-        } else if MatchCmd(tab.Input, start, cmdLen, "cd") {
-            RunCd(tab, app.AppFs, argStart, argLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "cat") {
-            RunCat(tab, app.AppFs, argStart, argLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "write") {
-            RunWrite(tab, app.AppFs, argStart, argLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "mkdir") {
-            RunMkdir(tab, app.AppFs, argStart, argLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "rm") {
-            RunRemove(tab, app.AppFs, argStart, argLen, false)
-        } else if MatchCmd(tab.Input, start, cmdLen, "rmdir") {
-            RunRemove(tab, app.AppFs, argStart, argLen, true)
-        } else if MatchCmd(tab.Input, start, cmdLen, "stat") {
-            RunStat(tab, app.AppFs, argStart, argLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "sync") {
-            RunSync(tab, app.AppFs)
-        } else if MatchCmd(tab.Input, start, cmdLen, "services") {
-            RunServices(tab, shell)
-        } else if MatchCmd(tab.Input, start, cmdLen, "pkgs") {
-            RunPackages(tab, shell)
-        } else if MatchCmd(tab.Input, start, cmdLen, "windows") {
-            RunWindows(tab, shell)
-        } else if MatchCmd(tab.Input, start, cmdLen, "clip") {
-            RunClip(tab, shell, argStart, argLen)
-        } else if MatchCmd(tab.Input, start, cmdLen, "pick") {
-            RunPick(tab, shell, winId, ref pendingPickerId)
-        } else if MatchCmd(tab.Input, start, cmdLen, "perm") {
-            RunPerm(tab, shell, winId, ref pendingPermId)
         } else if MatchCmd(tab.Input, start, cmdLen, "history") {
             RunHistory(tab)
+        } else if MatchCmd(tab.Input, start, cmdLen, "file") {
+            if verbLen == 0 || MatchCmd(tab.Input, argStart, verbLen, "list") {
+                RunFileList(tab, app.AppFs)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "cd") {
+                RunCd(tab, app.AppFs, subStart, subLen)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "read") {
+                RunCat(tab, app.AppFs, subStart, subLen)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "write") {
+                RunWrite(tab, app.AppFs, subStart, subLen)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "mkdir") {
+                RunMkdir(tab, app.AppFs, subStart, subLen)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "remove") {
+                RunFileRemove(tab, app.AppFs, subStart, subLen)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "stat") {
+                RunStat(tab, app.AppFs, subStart, subLen)
+            } else {
+                tab.PushLiteral("Usage: file <list|cd|read|write|mkdir|remove|stat>")
+            }
+        } else if MatchCmd(tab.Input, start, cmdLen, "volume") {
+            if verbLen == 0 || MatchCmd(tab.Input, argStart, verbLen, "sync") {
+                RunSync(tab, app.AppFs)
+            } else {
+                tab.PushLiteral("Usage: volume sync")
+            }
+        } else if MatchCmd(tab.Input, start, cmdLen, "service") {
+            if verbLen == 0 || MatchCmd(tab.Input, argStart, verbLen, "list") {
+                RunServices(tab, shell)
+            } else {
+                tab.PushLiteral("Usage: service list")
+            }
+        } else if MatchCmd(tab.Input, start, cmdLen, "pkg") {
+            if verbLen == 0 || MatchCmd(tab.Input, argStart, verbLen, "list") {
+                RunPackages(tab, shell)
+            } else {
+                tab.PushLiteral("Usage: pkg list")
+            }
+        } else if MatchCmd(tab.Input, start, cmdLen, "window") {
+            if verbLen == 0 || MatchCmd(tab.Input, argStart, verbLen, "list") {
+                RunWindows(tab, shell)
+            } else {
+                tab.PushLiteral("Usage: window list")
+            }
+        } else if MatchCmd(tab.Input, start, cmdLen, "system") {
+            if verbLen == 0 || MatchCmd(tab.Input, argStart, verbLen, "info") {
+                tab.PushLiteral("Basalt OS Ring-3 Terminal (ZeroCore NativeAOT, sandbox /apps/basalt.terminal)")
+            } else if MatchCmd(tab.Input, argStart, verbLen, "clock") {
+                RunClock(tab)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "display") {
+                RunDisplay(tab, desktop)
+            } else {
+                tab.PushLiteral("Usage: system <info|clock|display>")
+            }
+        } else if MatchCmd(tab.Input, start, cmdLen, "shell") {
+            if MatchCmd(tab.Input, argStart, verbLen, "clip") {
+                RunClip(tab, shell, subStart, subLen)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "pick") {
+                RunPick(tab, shell, winId, ref pendingPickerId)
+            } else if MatchCmd(tab.Input, argStart, verbLen, "perm") {
+                RunPerm(tab, shell, winId, ref pendingPermId)
+            } else {
+                tab.PushLiteral("Usage: shell <clip|pick|perm>")
+            }
         } else {
-            tab.PushLiteral("Unknown command. Type 'help'.")
+            tab.PushLiteral("Unknown command. Type 'help' for Basalt nouns.")
         }
 
         tab.InputLen = 0
@@ -196,7 +227,7 @@ public class TerminalCommandEngine {
     /// Lists entries in <paramref name="tab"/>'s active working directory via `BasaltFs.TryDecodeDirEntry`.
     /// @param tab Active terminal tab.
     /// @param fs Optional scoped filesystem facade.
-    private func RunLs(tab TerminalTab, fs BasaltFs?) void {
+    private func RunFileList(tab TerminalTab, fs BasaltFs?) void {
         if fs == nil {
             tab.PushLiteral("ERR: storage.app not granted")
             return
@@ -249,7 +280,7 @@ public class TerminalCommandEngine {
             pages = pages + 1
         }
         if total == 0 {
-            tab.PushLiteral("(empty)")
+            tab.PushLiteral("(empty directory in /apps/basalt.terminal)")
         }
     }
 
@@ -286,7 +317,7 @@ public class TerminalCommandEngine {
         }
         let st = BasaltDesktopFs.LookupSlice(fs, tab.Input, argStart, argLen, out stat, baseInode)
         if st != SipServiceProtocol.RpcOk {
-            PushRpcError(tab, "cd failed", st)
+            PushRpcError(tab, "file cd failed", st)
             return
         }
         if !stat.IsDirectory {
@@ -343,7 +374,7 @@ public class TerminalCommandEngine {
             return
         }
         if argLen <= 0 {
-            tab.PushLiteral("Usage: cat <file>")
+            tab.PushLiteral("Usage: file read <file>")
             return
         }
         var stat BasaltFsStat = default
@@ -354,7 +385,7 @@ public class TerminalCommandEngine {
         }
         let st = BasaltDesktopFs.LookupSlice(fs, tab.Input, argStart, argLen, out stat, baseInode)
         if st != SipServiceProtocol.RpcOk {
-            PushRpcError(tab, "cat lookup failed", st)
+            PushRpcError(tab, "file read lookup failed", st)
             return
         }
         if !stat.IsFile {
@@ -368,7 +399,7 @@ public class TerminalCommandEngine {
         var got int32 = 0
         let rSt = BasaltDesktopFs.ReadRangeByInode(fs, stat.Inode, 0UL, _readBuf, _readBuf.Length, out got)
         if rSt != SipServiceProtocol.RpcOk {
-            PushRpcError(tab, "cat read failed", rSt)
+            PushRpcError(tab, "file read failed", rSt)
             return
         }
         var pos int32 = 0
@@ -413,7 +444,7 @@ public class TerminalCommandEngine {
         }
         let nameLen = nameEnd - argStart
         if nameLen <= 0 {
-            tab.PushLiteral("Usage: write <file> <text>")
+            tab.PushLiteral("Usage: file write <file> <text>")
             return
         }
         var bodyStart = nameEnd
@@ -445,7 +476,7 @@ public class TerminalCommandEngine {
             return
         }
         if argLen <= 0 {
-            tab.PushLiteral("Usage: mkdir <dir>")
+            tab.PushLiteral("Usage: file mkdir <dir>")
             return
         }
         var created uint32 = 0U
@@ -457,42 +488,33 @@ public class TerminalCommandEngine {
         tab.PushLiteral("OK")
     }
 
-    /// Removes a regular file or empty subdirectory inside <paramref name="tab"/>'s working directory.
+    /// Removes a regular file or empty subdirectory inside <paramref name="tab"/>'s working directory (`file remove <path>`).
     /// @param tab Active terminal tab.
     /// @param fs Optional scoped filesystem facade.
     /// @param argStart Start offset of name argument.
     /// @param argLen Name byte length.
-    /// @param isDir True for `rmdir`, false for `rm`.
-    private func RunRemove(tab TerminalTab, fs BasaltFs?, argStart int32, argLen int32, isDir bool) void {
+    private func RunFileRemove(tab TerminalTab, fs BasaltFs?, argStart int32, argLen int32) void {
         if fs == nil {
             tab.PushLiteral("ERR: storage.app not granted")
             return
         }
         if argLen <= 0 {
-            tab.PushLiteral(
-                if isDir {
-                    "Usage: rmdir <dir>"
-                } else {
-                    "Usage: rm <file>"
-                }
-            )
+            tab.PushLiteral("Usage: file remove <path>")
             return
         }
-        let st = if isDir {
+        var stat BasaltFsStat = default
+        let stLookup = BasaltDesktopFs.LookupSlice(fs, tab.Input, argStart, argLen, out stat, tab.CwdInode)
+        if stLookup != SipServiceProtocol.RpcOk {
+            PushRpcError(tab, "file remove failed", stLookup)
+            return
+        }
+        let st = if stat.IsDirectory {
             BasaltDesktopFs.RemoveDirectorySlice(fs, tab.CwdInode, tab.Input, argStart, argLen)
         } else {
             BasaltDesktopFs.RemoveFileSlice(fs, tab.CwdInode, tab.Input, argStart, argLen)
         }
         if st != SipServiceProtocol.RpcOk {
-            PushRpcError(
-                tab,
-                if isDir {
-                    "rmdir failed"
-                } else {
-                    "rm failed"
-                },
-                st
-            )
+            PushRpcError(tab, "file remove failed", st)
             return
         }
         tab.PushLiteral("OK")
@@ -509,7 +531,7 @@ public class TerminalCommandEngine {
             return
         }
         if argLen <= 0 {
-            tab.PushLiteral("Usage: stat <path>")
+            tab.PushLiteral("Usage: file stat <path>")
             return
         }
         var stat BasaltFsStat = default
