@@ -26,6 +26,7 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyCompleteAsciiFontAndText();
                 VerifyVectorPrimitivesAndIcons();
                 VerifyThemeSyncModels();
+                VerifyWallpaperRenderer();
                 Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
                 return 0;
             }
@@ -548,6 +549,41 @@ namespace Basalt.Desktop.Sdk.Tests
 
             var themeEv = new BasaltWindowEvent(5U, VulkanCapsuleProtocol.CompEventThemeChanged, VulkanCapsuleProtocol.CompThemeMidnightIndigo, 0U, 0U, 0U, 999UL);
             Assert(themeEv.HasEvent && themeEv.ThemeId == VulkanCapsuleProtocol.CompThemeMidnightIndigo, "ThemeChanged event accessor mismatch");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDesktopWallpaper"/> renders deterministic, opaque, non-uniform output distinct across all three themes.</summary>
+        private static void VerifyWallpaperRenderer()
+        {
+            const uint wpW = 160U;
+            const uint wpH = 90U;
+            uint[] bufA = new uint[wpW * wpH];
+            uint[] bufB = new uint[wpW * wpH];
+            ulong[] hashes = new ulong[3];
+
+            for (uint t = 0U; t < 3U; t++)
+            {
+                BasaltDesktopWallpaper.Render(bufA, wpW, wpH, t);
+                BasaltDesktopWallpaper.Render(bufB, wpW, wpH, t);
+                ulong hash = 14695981039346656037UL;
+                uint first = bufA[0];
+                bool varied = false;
+                for (int i = 0; i < bufA.Length; i++)
+                {
+                    Assert(bufA[i] == bufB[i], $"Wallpaper render not deterministic for theme {t}");
+                    Assert((bufA[i] >> 24) == 0xFFU, $"Wallpaper pixel alpha must be 0xFF for theme {t}");
+                    if (bufA[i] != first)
+                    {
+                        varied = true;
+                    }
+                    hash = (hash ^ bufA[i]) * 1099511628211UL;
+                }
+                Assert(varied, $"Wallpaper output must not be solid uniform for theme {t}");
+                for (uint prev = 0U; prev < t; prev++)
+                {
+                    Assert(hashes[prev] != hash, $"Wallpaper theme {t} collided with theme {prev}");
+                }
+                hashes[t] = hash;
+            }
         }
 
         /// <summary>Asserts a Boolean invariant and throws on failure.</summary>

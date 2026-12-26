@@ -129,6 +129,21 @@ public shared class CompositorScene {
     /// Registered GPU.VK image identifier for the R8_UNORM glyph atlas.
     private var _fontAtlasGpuImg uint32 = 0U
 
+    /// Root B8G8R8A8 procedural Fissure wallpaper VMO handle used in interactive desktop mode.
+    private var _wallpaperVmo uint64 = 0UL
+
+    /// Registered GPU.VK image identifier for the procedural Fissure wallpaper.
+    private var _wallpaperGpuImg uint32 = 0U
+
+    /// Procedural wallpaper pixel width.
+    private var _wallpaperW uint32 = 0U
+
+    /// Procedural wallpaper pixel height.
+    private var _wallpaperH uint32 = 0U
+
+    /// Page-aligned byte length of <see cref="_wallpaperVmo"/>.
+    private var _wallpaperByteLen uint64 = 0UL
+
     /// Previous pointer button bitmask used for click and title-bar drag edge detection.
     private var _prevPointerButtons uint32 = 0U
 
@@ -538,6 +553,9 @@ public shared class CompositorScene {
         }
         if ok && interactive {
             ok = CompositorFontAtlas.CreateAtlasVmo(UiScale, out _fontAtlasVmo)
+        }
+        if ok && interactive {
+            ok = CreateWallpaperVmo()
         }
         if !ok {
             LastInitError = 0xDEAD3C14UL
@@ -1066,6 +1084,10 @@ public shared class CompositorScene {
                 UnregisterGpuImageBestEffort(_fontAtlasGpuImg)
                 _fontAtlasGpuImg = 0U
             }
+            if _wallpaperGpuImg != 0U {
+                UnregisterGpuImageBestEffort(_wallpaperGpuImg)
+                _wallpaperGpuImg = 0U
+            }
             if _gpuTimelineId != 0U {
                 let _ = gpu.Call(VulkanCapsuleProtocol.VkOpDestroyTimelineSemaphore, 0U, uint64(_gpuTimelineId))
                 _gpuTimelineId = 0U
@@ -1112,6 +1134,13 @@ public shared class CompositorScene {
         if _fontAtlasVmo != 0UL {
             let _ = SipAbi.CapRevoke(_fontAtlasVmo, 1UL)
             _fontAtlasVmo = 0UL
+        }
+        if _wallpaperVmo != 0UL {
+            let _ = SipAbi.CapRevoke(_wallpaperVmo, 1UL)
+            _wallpaperVmo = 0UL
+            _wallpaperW = 0U
+            _wallpaperH = 0U
+            _wallpaperByteLen = 0UL
         }
     }
 
@@ -1466,6 +1495,7 @@ public shared class CompositorScene {
         if !CompositorTheme.SetTheme(themeId) {
             return SipServiceProtocol.RpcErrInvalid
         }
+        UpdateWallpaperForActiveTheme()
         var w int32 = 0
         while w < WindowCapacity {
             if _winActive[w] != 0U {
@@ -1542,7 +1572,24 @@ public shared class CompositorScene {
             if (cursor + 24UL) <= CmdBufWriteLimit {
                 cursor = VulkanCapsuleProtocol.WriteCmdSetScissor(_cmdBufAddr, cursor, scX0, scY0, dirtyW, dirtyH)
             }
-            if (cursor + 48UL) <= CmdBufWriteLimit {
+            if _wallpaperGpuImg != 0U && (cursor + 56UL) <= CmdBufWriteLimit {
+                cursor = VulkanCapsuleProtocol.WriteCmdBlitImageScaled(
+                    _cmdBufAddr,
+                    cursor,
+                    _wallpaperGpuImg,
+                    VulkanCapsuleProtocol.VkBlendOpaque,
+                    VulkanCapsuleProtocol.VkFilterBilinear,
+                    0U,
+                    0U,
+                    _wallpaperW,
+                    _wallpaperH,
+                    0,
+                    0,
+                    ActiveWidth,
+                    ActiveHeight,
+                    0xFFFFFFFFU
+                )
+            } else if (cursor + 48UL) <= CmdBufWriteLimit {
                 cursor = VulkanCapsuleProtocol.WriteCmdDrawLinearGradientRect(
                     _cmdBufAddr,
                     cursor,
@@ -2143,6 +2190,7 @@ public shared class CompositorScene {
         _scanoutImg1 = 0U
         _cursorGpuImg = 0U
         _fontAtlasGpuImg = 0U
+        _wallpaperGpuImg = 0U
         _gpuTimelineId = 0U
         var w int32 = 0
         while w < WindowCapacity {
@@ -2277,6 +2325,12 @@ public shared class CompositorScene {
         }
         if _fontAtlasVmo != 0UL {
             if RegisterFontAtlasVmo(out _fontAtlasGpuImg) != SipServiceProtocol.RpcOk {
+                CloseGpuSession()
+                return false
+            }
+        }
+        if _wallpaperVmo != 0UL {
+            if RegisterWallpaperVmo(out _wallpaperGpuImg) != SipServiceProtocol.RpcOk {
                 CloseGpuSession()
                 return false
             }
@@ -2473,6 +2527,110 @@ public shared class CompositorScene {
             sf,
             CompositorFontAtlas.AtlasByteLength
         )
+        if reply.Status == SipServiceProtocol.RpcOk {
+            outImageId = uint32(reply.Res0 & 0xFFFFFFFFUL)
+        }
+        return reply.Status
+    }
+
+    /// Allocates and renders the procedural Fissure columnar basalt wallpaper VMO sized to at most 480x270.
+    /// @returns True when created and rendered cleanly.
+    private func CreateWallpaperVmo() bool {
+        let wpW = if ActiveWidth < 480U {
+            ActiveWidth
+        } else {
+            480U
+        }
+        let wpH = if ActiveHeight < 270U {
+            ActiveHeight
+        } else {
+            270U
+        }
+        let bytes = ((uint64(wpW) * 4UL * uint64(wpH)) + 4095UL) & 0xFFFFFFFFFFFFF000UL
+        let scratchVa = BasaltVaAllocator.Allocate(bytes)
+        if scratchVa == 0UL {
+            return false
+        }
+        var mapped uint64 = 0UL
+        if SipAbi.VmoCreate(bytes, out _wallpaperVmo) != 0L || SipAbi.VmoMap(
+            0UL,
+            _wallpaperVmo,
+            scratchVa,
+            0UL,
+            bytes,
+            SipAbi.ProtReadWrite,
+            out mapped
+        ) != 0L {
+            if _wallpaperVmo != 0UL {
+                let _ = SipAbi.CapRevoke(_wallpaperVmo, 1UL)
+                _wallpaperVmo = 0UL
+            }
+            BasaltVaAllocator.Release(scratchVa, bytes)
+            return false
+        }
+        _wallpaperW = wpW
+        _wallpaperH = wpH
+        _wallpaperByteLen = bytes
+        BasaltDesktopWallpaper.Render(mapped, wpW, wpH, wpW * 4U, CompositorTheme.ActiveTheme)
+        SipAbi.MemoryFence()
+        let _ = SipAbi.VmoUnmap(0UL, _wallpaperVmo, mapped, 0UL, bytes)
+        BasaltVaAllocator.Release(scratchVa, bytes)
+        return true
+    }
+
+    /// Re-renders the procedural Fissure wallpaper VMO when the active desktop theme preset changes.
+    private func UpdateWallpaperForActiveTheme() void {
+        if _wallpaperVmo == 0UL || _wallpaperW == 0U || _wallpaperH == 0U || _wallpaperByteLen == 0UL {
+            return
+        }
+        let scratchVa = BasaltVaAllocator.Allocate(_wallpaperByteLen)
+        if scratchVa == 0UL {
+            return
+        }
+        var mapped uint64 = 0UL
+        if SipAbi.VmoMap(
+            0UL,
+            _wallpaperVmo,
+            scratchVa,
+            0UL,
+            _wallpaperByteLen,
+            SipAbi.ProtReadWrite,
+            out mapped
+        ) == 0L {
+            BasaltDesktopWallpaper.Render(
+                mapped,
+                _wallpaperW,
+                _wallpaperH,
+                _wallpaperW * 4U,
+                CompositorTheme.ActiveTheme
+            )
+            SipAbi.MemoryFence()
+            let _ = SipAbi.VmoUnmap(0UL, _wallpaperVmo, mapped, 0UL, _wallpaperByteLen)
+        }
+        BasaltVaAllocator.Release(scratchVa, _wallpaperByteLen)
+    }
+
+    /// Registers the procedural Fissure wallpaper VMO read-only with GPU.VK.
+    /// @param outImageId Receives the allocated GPU.VK image identifier.
+    /// @returns RpcOk on success, or a negative RPC error code.
+    private func RegisterWallpaperVmo(out outImageId uint32) int32 {
+        outImageId = 0U
+        let gpu = _gpuSession
+        if gpu == nil {
+            return SipServiceProtocol.RpcErrPeerClosed
+        }
+        let roRights = SipAbi.RightsRead | SipAbi.RightsMap | SipAbi.RightsTransfer
+        var grant uint64 = 0UL
+        if SipAbi.VmoGrant(_wallpaperVmo, roRights, out grant) != 0L {
+            return SipServiceProtocol.RpcErrDenied
+        }
+        if !gpu.SendHandle(grant) {
+            let _ = SipAbi.CapRevoke(grant, 1UL)
+            return SipServiceProtocol.RpcErrPeerClosed
+        }
+        let wh = (uint64(_wallpaperH) << 32) | uint64(_wallpaperW)
+        let sf = (uint64(VulkanCapsuleProtocol.VkFormatB8G8R8A8Unorm) << 32) | uint64(_wallpaperW * 4U)
+        let reply = gpu.Call(VulkanCapsuleProtocol.VkOpRegisterImageVmo, 0U, wh, sf, _wallpaperByteLen)
         if reply.Status == SipServiceProtocol.RpcOk {
             outImageId = uint32(reply.Res0 & 0xFFFFFFFFUL)
         }
