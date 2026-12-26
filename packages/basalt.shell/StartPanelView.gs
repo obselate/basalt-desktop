@@ -30,6 +30,18 @@ public class StartPanelView {
     /// True while the inline Power confirmation strip is expanded in the footer.
     private var _powerConfirmOpen bool = false
 
+    /// Active opened Start app folder identifier (`1..MaxFolders`), or `0` when showing top-level Pinned.
+    private var _openFolderId uint32 = 0U
+
+    /// True while inline folder name editing is active inside an open Start folder.
+    private var _renamingFolder bool = false
+
+    /// Inline folder rename ASCII edit buffer.
+    private var _folderNameBuf[]uint8 = [16]uint8{}
+
+    /// Valid byte length inside <see cref="_folderNameBuf"/>.
+    private var _folderNameLen int32 = 0
+
     /// Shared shell theme palette reference.
     private var _theme ShellTheme
 
@@ -106,6 +118,9 @@ public class StartPanelView {
         }
         ActiveMode = mode
         _powerConfirmOpen = false
+        _openFolderId = 0U
+        _renamingFolder = false
+        _folderNameLen = 0
         _searchLen = 0
         _allScroll = 0
         _allSelected = 0
@@ -166,6 +181,9 @@ public class StartPanelView {
     /// Closes the Start overlay window.
     public func Close() void {
         _powerConfirmOpen = false
+        _openFolderId = 0U
+        _renamingFolder = false
+        _folderNameLen = 0
         let win BasaltWindow? = StartWindow
         if win != nil {
             win.Dispose()
@@ -300,12 +318,14 @@ public class StartPanelView {
 
         if relY < headerH {
             _powerConfirmOpen = false
+            _renamingFolder = false
             if w > (96U * s) && relX >= (w - (96U * s)) {
                 ActiveMode = if ActiveMode == ModeNotifications {
                     ModePinned
                 } else {
                     ModeNotifications
                 }
+                _openFolderId = 0U
                 if ActiveMode == ModeNotifications {
                     _catalog.NotifUnread = 0
                 }
@@ -337,11 +357,13 @@ public class StartPanelView {
                 return true
             }
             if relX < (124U * s) {
+                _renamingFolder = false
                 ActiveMode = if ActiveMode == ModeQuickSettings {
                     ModePinned
                 } else {
                     ModeQuickSettings
                 }
+                _openFolderId = 0U
                 if ActiveMode == ModeQuickSettings {
                     let _ = _catalog.RefreshNetworkStatus(dir)
                 }
@@ -421,7 +443,51 @@ public class StartPanelView {
                 Render()
                 return true
             }
+            if _renamingFolder {
+                _renamingFolder = false
+                Render()
+                return true
+            }
+            if ActiveMode == ModePinned && _openFolderId != 0U {
+                _openFolderId = 0U
+                Render()
+                return true
+            }
             closeStart = true
+            return true
+        }
+        if ActiveMode == ModePinned && _openFolderId != 0U {
+            if _renamingFolder {
+                if keyCode == 8U || keyCode == 127U {
+                    if _folderNameLen > 0 {
+                        _folderNameLen = _folderNameLen - 1
+                        Render()
+                    }
+                    return true
+                }
+                if keyCode == 10U || keyCode == 13U {
+                    if _folderNameLen > 0 {
+                        _catalog.RenameFolder(_openFolderId, _folderNameBuf, _folderNameLen)
+                    }
+                    _renamingFolder = false
+                    Render()
+                    return true
+                }
+                if unicodeChar >= 32U && unicodeChar <= 126U && unicodeChar != 58U {
+                    if _folderNameLen < _folderNameBuf.Length {
+                        _folderNameBuf[_folderNameLen] = uint8(unicodeChar)
+                        _folderNameLen = _folderNameLen + 1
+                        Render()
+                    }
+                    return true
+                }
+                return true
+            }
+            if keyCode == 114U || keyCode == 82U {
+                BeginRenameOpenFolder()
+                Render()
+                return true
+            }
             return true
         }
         if ActiveMode == ModePinned && unicodeChar >= 33U && unicodeChar <= 126U {
@@ -752,10 +818,48 @@ public class StartPanelView {
     /// @param win Start overlay window.
     /// @param topY Body top Y coordinate.
     /// @param botY Body bottom Y coordinate.
+    /// Renders the Pinned grid (app folders with 2x2 mini-icon previews plus ungrouped pinned apps) or an opened folder dialog.
+    /// @param win Start overlay window.
+    /// @param topY Body top Y coordinate.
+    /// @param botY Body bottom Y coordinate.
     /// @param s HiDPI scale factor.
     private func RenderPinnedBody(win BasaltWindow, topY uint32, botY uint32, s uint32) void {
+        if _openFolderId != 0U {
+            RenderOpenFolderBody(win, topY, botY, s)
+            return
+        }
         let w = win.Width
         BasaltDesktopCanvas.DrawTextAa(win, int32(14U * s), int32(topY + (10U * s)), "Pinned", _theme.TextPrimary(), s)
+        if _catalog.CountActiveFolders() < ShellCatalogState.MaxFolders && w > (184U * s) {
+            let btnX = w - (170U * s)
+            BasaltDesktopCanvas.FillRoundedRect(
+                win,
+                int32(btnX),
+                int32(topY + (5U * s)),
+                78U * s,
+                22U * s,
+                4U * s,
+                s,
+                _theme.CardBg(),
+                _theme.Border()
+            )
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(btnX + (7U * s)),
+                int32(topY + (10U * s)),
+                12U * s,
+                BasaltGlyphKind.Plus,
+                _theme.AccentCopper()
+            )
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(btnX + (23U * s)),
+                int32(topY + (12U * s)),
+                "Folder",
+                _theme.TextPrimary(),
+                s
+            )
+        }
         if w > (84U * s) {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
@@ -776,9 +880,100 @@ public class StartPanelView {
         let cellH = 68U * s
         let iconSz = 32U * s
         var placed int32 = 0
+        var f int32 = 0
+        while f < ShellCatalogState.MaxFolders && placed < 16 {
+            if _catalog.FolderActive[f] != 0U {
+                let fid = uint32(f + 1)
+                let col = placed % cols
+                let row = placed / cols
+                let cx = (14U * s) + (uint32(col) * cellW)
+                let cy = topY + (34U * s) + (uint32(row) * cellH)
+                if (cy + cellH) > botY {
+                    break
+                }
+                BasaltDesktopCanvas.FillRoundedRect(
+                    win,
+                    int32(cx + (4U * s)),
+                    int32(cy + (4U * s)),
+                    cellW - (8U * s),
+                    cellH - (8U * s),
+                    6U * s,
+                    s,
+                    _theme.CardBg(),
+                    _theme.Border()
+                )
+                let frameSz = 34U * s
+                let frameX = cx + ((cellW - frameSz) / 2U)
+                let frameY = cy + (9U * s)
+                BasaltDesktopCanvas.FillRoundedRect(
+                    win,
+                    int32(frameX),
+                    int32(frameY),
+                    frameSz,
+                    frameSz,
+                    6U * s,
+                    s,
+                    _theme.HoverBg(),
+                    _theme.Border()
+                )
+                let memberCount = _catalog.CountAppsInFolder(fid)
+                if memberCount == 0 {
+                    BasaltDesktopIcons.DrawGlyph(
+                        win,
+                        int32(frameX + (7U * s)),
+                        int32(frameY + (7U * s)),
+                        20U * s,
+                        BasaltGlyphKind.Folder,
+                        _theme.AccentCopper()
+                    )
+                } else {
+                    var mini int32 = 0
+                    var ai int32 = 0
+                    while ai < _catalog.AppCount && mini < 4 {
+                        if _catalog.AppPinned[ai] != 0U && _catalog.AppFolder[ai] == fid {
+                            let mc = uint32(mini % 2)
+                            let mr = uint32(mini / 2)
+                            let iconKind = BasaltDesktopIcons.ResolveAppIcon(
+                                _catalog.AppIds,
+                                ai * ShellCatalogState.AppIdStride,
+                                _catalog.AppIdLens[ai]
+                            )
+                            BasaltDesktopIcons.DrawAppIcon(
+                                win,
+                                int32(frameX + (3U * s) + (mc * (15U * s))),
+                                int32(frameY + (3U * s) + (mr * (15U * s))),
+                                13U * s,
+                                iconKind
+                            )
+                            mini = mini + 1
+                        }
+                        ai = ai + 1
+                    }
+                }
+                let fLen = _catalog.FolderNameLens[f]
+                let fLblW = BasaltDesktopCanvas.MeasureTextWidth(fLen, s)
+                let fLblX = if cellW > fLblW {
+                    cx + ((cellW - fLblW) / 2U)
+                } else {
+                    cx + (6U * s)
+                }
+                BasaltDesktopCanvas.DrawTextAa(
+                    win,
+                    int32(fLblX),
+                    int32(cy + (47U * s)),
+                    _catalog.FolderNames,
+                    f * ShellCatalogState.FolderNameStride,
+                    fLen,
+                    _theme.TextPrimary(),
+                    s
+                )
+                placed = placed + 1
+            }
+            f = f + 1
+        }
         var i int32 = 0
         while i < _catalog.AppCount && placed < 16 {
-            if _catalog.AppPinned[i] != 0U {
+            if _catalog.AppPinned[i] != 0U && _catalog.AppFolder[i] == 0U {
                 let col = placed % cols
                 let row = placed / cols
                 let cx = (14U * s) + (uint32(col) * cellW)
@@ -830,6 +1025,215 @@ public class StartPanelView {
             }
             i = i + 1
         }
+    }
+
+    /// Renders an opened Start panel app folder with inline rename, member apps, remove badges, and an add-apps strip.
+    /// @param win Start overlay window.
+    /// @param topY Body top Y coordinate.
+    /// @param botY Body bottom Y coordinate.
+    /// @param s HiDPI scale factor.
+    private func RenderOpenFolderBody(win BasaltWindow, topY uint32, botY uint32, s uint32) void {
+        let w = win.Width
+        let fSlot = int32(_openFolderId - 1U)
+        if fSlot < 0 || fSlot >= ShellCatalogState.MaxFolders || _catalog.FolderActive[fSlot] == 0U {
+            _openFolderId = 0U
+            RenderPinnedBody(win, topY, botY, s)
+            return
+        }
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(12U * s),
+            int32(topY + (8U * s)),
+            14U * s,
+            BasaltGlyphKind.ChevronLeft,
+            _theme.AccentCopper()
+        )
+        BasaltDesktopCanvas.DrawTextAa(win, int32(28U * s), int32(topY + (11U * s)), "Pinned", _theme.AccentCopper(), s)
+        if _renamingFolder {
+            var fnLen int32 = 0
+            BasaltDesktopFormat.AppendSlice(_fmt, ref fnLen, _fmt.Length, _folderNameBuf, 0, _folderNameLen)
+            BasaltDesktopFormat.AppendChar(_fmt, ref fnLen, _fmt.Length, 95U)
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(94U * s),
+                int32(topY + (11U * s)),
+                _fmt,
+                0,
+                fnLen,
+                _theme.AccentCopper(),
+                s
+            )
+        } else {
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(94U * s),
+                int32(topY + (11U * s)),
+                _catalog.FolderNames,
+                fSlot * ShellCatalogState.FolderNameStride,
+                _catalog.FolderNameLens[fSlot],
+                _theme.TextPrimary(),
+                s
+            )
+        }
+        if w > (38U * s) {
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(w - (30U * s)),
+                int32(topY + (9U * s)),
+                14U * s,
+                BasaltGlyphKind.Close,
+                ShellTheme.StatusAlert
+            )
+        }
+
+        let cols = 3
+        let innerW = if w > (28U * s) {
+            w - (28U * s)
+        } else {
+            w
+        }
+        let cellW = innerW / uint32(cols)
+        let cellH = 68U * s
+        let iconSz = 30U * s
+        let membersTop = topY + (36U * s)
+        let membersBot = topY + (182U * s)
+        var mPlaced int32 = 0
+        var i int32 = 0
+        while i < _catalog.AppCount && mPlaced < 6 {
+            if _catalog.AppPinned[i] != 0U && _catalog.AppFolder[i] == _openFolderId {
+                let col = mPlaced % cols
+                let row = mPlaced / cols
+                let cx = (14U * s) + (uint32(col) * cellW)
+                let cy = membersTop + (uint32(row) * cellH)
+                if (cy + cellH) > membersBot {
+                    break
+                }
+                BasaltDesktopCanvas.FillRoundedRect(
+                    win,
+                    int32(cx + (4U * s)),
+                    int32(cy + (4U * s)),
+                    cellW - (8U * s),
+                    cellH - (8U * s),
+                    6U * s,
+                    s,
+                    _theme.CardBg(),
+                    _theme.Border()
+                )
+                let iconKind = BasaltDesktopIcons.ResolveAppIcon(
+                    _catalog.AppIds,
+                    i * ShellCatalogState.AppIdStride,
+                    _catalog.AppIdLens[i]
+                )
+                BasaltDesktopIcons.DrawAppIcon(
+                    win,
+                    int32(cx + ((cellW - iconSz) / 2U)),
+                    int32(cy + (11U * s)),
+                    iconSz,
+                    iconKind
+                )
+                BasaltDesktopIcons.DrawGlyph(
+                    win,
+                    int32((cx + cellW) - (20U * s)),
+                    int32(cy + (8U * s)),
+                    10U * s,
+                    BasaltGlyphKind.Close,
+                    _theme.TextMuted()
+                )
+                let lblLen = _catalog.AppLabelLens[i]
+                let lblW = BasaltDesktopCanvas.MeasureTextWidth(lblLen, s)
+                let lblX = if cellW > lblW {
+                    cx + ((cellW - lblW) / 2U)
+                } else {
+                    cx + (6U * s)
+                }
+                BasaltDesktopCanvas.DrawTextAa(
+                    win,
+                    int32(lblX),
+                    int32(cy + (46U * s)),
+                    _catalog.AppLabels,
+                    i * ShellCatalogState.AppLabelStride,
+                    lblLen,
+                    _theme.TextPrimary(),
+                    s
+                )
+                mPlaced = mPlaced + 1
+            }
+            i = i + 1
+        }
+        if mPlaced == 0 {
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(18U * s),
+                int32(membersTop + (18U * s)),
+                "Folder is empty. Add apps below.",
+                _theme.TextMuted(),
+                s
+            )
+        }
+
+        let addHdrY = membersBot + (8U * s)
+        win.FillRect(14U * s, addHdrY - (4U * s), innerW, s, _theme.Border())
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(14U * s),
+            int32(addHdrY + (4U * s)),
+            "Add apps",
+            _theme.TextMuted(),
+            s
+        )
+        let rowH = 26U * s
+        var aRow int32 = 0
+        var j int32 = 0
+        while j < _catalog.AppCount {
+            if _catalog.AppPinned[j] != 0U && _catalog.AppFolder[j] == 0U {
+                let ry = addHdrY + (22U * s) + (uint32(aRow) * rowH)
+                if (ry + rowH) > botY {
+                    break
+                }
+                BasaltDesktopIcons.DrawGlyph(
+                    win,
+                    int32(16U * s),
+                    int32(ry + (6U * s)),
+                    12U * s,
+                    BasaltGlyphKind.Plus,
+                    _theme.AccentCopper()
+                )
+                let iconKind = BasaltDesktopIcons.ResolveAppIcon(
+                    _catalog.AppIds,
+                    j * ShellCatalogState.AppIdStride,
+                    _catalog.AppIdLens[j]
+                )
+                BasaltDesktopIcons.DrawAppIcon(win, int32(34U * s), int32(ry + (4U * s)), 16U * s, iconKind)
+                BasaltDesktopCanvas.DrawTextAa(
+                    win,
+                    int32(56U * s),
+                    int32(ry + (7U * s)),
+                    _catalog.AppLabels,
+                    j * ShellCatalogState.AppLabelStride,
+                    _catalog.AppLabelLens[j],
+                    _theme.TextPrimary(),
+                    s
+                )
+                aRow = aRow + 1
+            }
+            j = j + 1
+        }
+    }
+
+    /// Starts inline editing of the currently open Start folder name.
+    private func BeginRenameOpenFolder() void {
+        let fSlot = int32(_openFolderId - 1U)
+        if fSlot < 0 || fSlot >= ShellCatalogState.MaxFolders || _catalog.FolderActive[fSlot] == 0U {
+            return
+        }
+        let len = _catalog.FolderNameLens[fSlot]
+        var k int32 = 0
+        while k < len && k < _folderNameBuf.Length {
+            _folderNameBuf[k] = _catalog.FolderNames[(fSlot * ShellCatalogState.FolderNameStride) + k]
+            k = k + 1
+        }
+        _folderNameLen = k
+        _renamingFolder = true
     }
 
     /// Renders the alphabetical All Apps list, complete 26-letter A-Z rail, and search box.
@@ -1243,7 +1647,7 @@ public class StartPanelView {
         }
     }
 
-    /// Handles a click in the Pinned body with safe unsigned bounds checks.
+    /// Handles a click in the Pinned body or open folder view with safe unsigned bounds checks.
     /// @param dir Connected `SUP.DIR` session.
     /// @param relX Body-local X coordinate.
     /// @param bodyY Body-local Y coordinate.
@@ -1252,12 +1656,29 @@ public class StartPanelView {
     /// @returns True when handled.
     private func HandlePinnedClick(dir ServiceSession, relX uint32, bodyY uint32, w uint32, out closeStart bool) bool {
         closeStart = false
+        if _openFolderId != 0U {
+            return HandleOpenFolderClick(dir, relX, bodyY, w, out closeStart)
+        }
         let s = _scale
-        if bodyY < (30U * s) && w > (90U * s) && relX >= (w - (90U * s)) {
-            ActiveMode = ModeAllApps
-            RebuildAllAppsList()
-            Render()
-            return true
+        if bodyY < (30U * s) {
+            if w > (90U * s) && relX >= (w - (90U * s)) {
+                ActiveMode = ModeAllApps
+                RebuildAllAppsList()
+                Render()
+                return true
+            }
+            if _catalog.CountActiveFolders() < ShellCatalogState.MaxFolders &&
+                w > (184U * s) &&
+                relX >= (w - (170U * s)) &&
+                relX < (w - (92U * s)) {
+                let newId = _catalog.CreateFolder("Folder")
+                if newId != 0U {
+                    _openFolderId = newId
+                    _renamingFolder = false
+                    Render()
+                }
+                return true
+            }
         }
         let leftPad = 14U * s
         if bodyY >= (34U * s) && relX >= leftPad && w > (28U * s) {
@@ -1272,9 +1693,22 @@ public class StartPanelView {
             if col >= 0 && col < cols && row >= 0 {
                 let target = (row * cols) + col
                 var placed int32 = 0
+                var f int32 = 0
+                while f < ShellCatalogState.MaxFolders {
+                    if _catalog.FolderActive[f] != 0U {
+                        if placed == target {
+                            _openFolderId = uint32(f + 1)
+                            _renamingFolder = false
+                            Render()
+                            return true
+                        }
+                        placed = placed + 1
+                    }
+                    f = f + 1
+                }
                 var i int32 = 0
                 while i < _catalog.AppCount {
-                    if _catalog.AppPinned[i] != 0U {
+                    if _catalog.AppPinned[i] != 0U && _catalog.AppFolder[i] == 0U {
                         if placed == target {
                             let _ = _catalog.LaunchApp(dir, i)
                             closeStart = true
@@ -1284,6 +1718,99 @@ public class StartPanelView {
                     }
                     i = i + 1
                 }
+            }
+        }
+        return false
+    }
+
+    /// Handles clicks inside an open Start panel app folder (back, rename, delete, launch/remove member, add ungrouped app).
+    /// @param dir Connected `SUP.DIR` session.
+    /// @param relX Body-local X coordinate.
+    /// @param bodyY Body-local Y coordinate.
+    /// @param w Window width.
+    /// @param closeStart Receives true when Start should close.
+    /// @returns True when handled.
+    private func HandleOpenFolderClick(
+        dir ServiceSession,
+        relX uint32,
+        bodyY uint32,
+        w uint32,
+        out closeStart bool
+    ) bool {
+        closeStart = false
+        let s = _scale
+        if bodyY < (30U * s) {
+            if relX < (80U * s) {
+                _openFolderId = 0U
+                _renamingFolder = false
+                Render()
+                return true
+            }
+            if w > (38U * s) && relX >= (w - (38U * s)) {
+                _catalog.DeleteFolder(_openFolderId)
+                _openFolderId = 0U
+                _renamingFolder = false
+                Render()
+                return true
+            }
+            if relX >= (88U * s) {
+                BeginRenameOpenFolder()
+                Render()
+                return true
+            }
+        }
+        let membersTop = 36U * s
+        let membersBot = 182U * s
+        if bodyY >= membersTop && bodyY < membersBot && w > (28U * s) && relX >= (14U * s) {
+            let cols = 3
+            let cellW = (w - (28U * s)) / uint32(cols)
+            if cellW == 0U {
+                return false
+            }
+            let cellH = 68U * s
+            let col = int32((relX - (14U * s)) / cellW)
+            let row = int32((bodyY - membersTop) / cellH)
+            if col >= 0 && col < cols && row >= 0 {
+                let target = (row * cols) + col
+                var mPlaced int32 = 0
+                var i int32 = 0
+                while i < _catalog.AppCount {
+                    if _catalog.AppPinned[i] != 0U && _catalog.AppFolder[i] == _openFolderId {
+                        if mPlaced == target {
+                            let cellRight = (14U * s) + (uint32(col + 1) * cellW)
+                            let cellTop = membersTop + (uint32(row) * cellH)
+                            if relX >= (cellRight - (24U * s)) && bodyY < (cellTop + (24U * s)) {
+                                _catalog.SetAppFolder(i, 0U)
+                                Render()
+                                return true
+                            }
+                            let _ = _catalog.LaunchApp(dir, i)
+                            closeStart = true
+                            return true
+                        }
+                        mPlaced = mPlaced + 1
+                    }
+                    i = i + 1
+                }
+            }
+            return false
+        }
+        let addStartY = 212U * s
+        if bodyY >= addStartY {
+            let rowH = 26U * s
+            let targetRow = int32((bodyY - addStartY) / rowH)
+            var aRow int32 = 0
+            var j int32 = 0
+            while j < _catalog.AppCount {
+                if _catalog.AppPinned[j] != 0U && _catalog.AppFolder[j] == 0U {
+                    if aRow == targetRow {
+                        _catalog.SetAppFolder(j, _openFolderId)
+                        Render()
+                        return true
+                    }
+                    aRow = aRow + 1
+                }
+                j = j + 1
             }
         }
         return false
