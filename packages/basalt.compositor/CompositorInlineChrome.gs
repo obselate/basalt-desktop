@@ -414,50 +414,26 @@ public shared class CompositorInlineChrome {
             4U * uiScale
         }
         let symColor = CompositorTheme.SymbolColor(isFocused)
-        let symLeft = wx + (7U * uiScale)
-        let symTop = ty + (6U * uiScale)
-        EmitClippedRect(
-            cmdBuf,
-            ref cursor,
-            cmdLimit,
-            symLeft,
-            symTop,
-            3U * uiScale,
-            14U * uiScale,
-            scX0,
-            scY0,
-            scX1,
-            scY1,
-            symColor
+        let symLeft = wx + (5U * uiScale)
+        let symTop = ty +
+            (
+            if th > CompositorFontAtlas.MarkSize {
+                (th - CompositorFontAtlas.MarkSize) / 2U
+            } else {
+                0U
+            }
         )
-        EmitClippedRect(
-            cmdBuf,
-            ref cursor,
-            cmdLimit,
-            symLeft + (4U * uiScale),
-            symTop + (2U * uiScale),
-            3U * uiScale,
-            12U * uiScale,
-            scX0,
-            scY0,
-            scX1,
-            scY1,
-            symColor
-        )
-        EmitClippedRect(
-            cmdBuf,
-            ref cursor,
-            cmdLimit,
-            symLeft + (8U * uiScale),
-            symTop + (5U * uiScale),
-            3U * uiScale,
-            9U * uiScale,
-            scX0,
-            scY0,
-            scX1,
-            scY1,
-            symColor
-        )
+        if fontAtlasImg != 0U {
+            CompositorFontAtlas.EmitBasaltMark(
+                cmdBuf,
+                ref cursor,
+                cmdLimit,
+                fontAtlasImg,
+                int32(symLeft),
+                int32(symTop),
+                symColor
+            )
+        }
 
         if isFocused {
             let lineW = if ww > reservedRight {

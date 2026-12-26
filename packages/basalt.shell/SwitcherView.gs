@@ -32,6 +32,9 @@ public class SwitcherView {
     /// Ordered snapshot of window titles (`_cap * TitleStride`).
     private var _titles[]uint8 = [1152]uint8{}
 
+    /// Ordered snapshot of resolved app icon kinds matching each row.
+    private var _iconKinds[]uint32 = [32]uint32{}
+
     /// Valid byte lengths of titles in <see cref="_titles"/>.
     private var _titleLens[]int32 = [32]int32{}
 
@@ -81,6 +84,18 @@ public class SwitcherView {
                 _winIds[_count] = info.WindowId
                 _pins[_count] = info.PinNumber
                 _mru[_count] = info.MruSeq
+                let appIdx = _catalog.MatchWindowToApp(info)
+                _iconKinds[_count] = if appIdx >= 0 && appIdx < _catalog.AppCount {
+                    uint32(
+                        BasaltDesktopIcons.ResolveAppIcon(
+                            _catalog.AppIds,
+                            appIdx * ShellCatalogState.AppIdStride,
+                            _catalog.AppIdLens[appIdx]
+                        )
+                    )
+                } else {
+                    uint32(BasaltAppIconKind.Generic)
+                }
                 let tLen = info.CopyTitleAscii(_fmt, 0, TitleStride)
                 var c int32 = 0
                 while c < tLen {
@@ -244,10 +259,17 @@ public class SwitcherView {
                 BasaltDesktopFormat.AppendLiteral(_fmt, ref len, 64, "] ")
             }
             BasaltDesktopFormat.AppendSlice(_fmt, ref len, 64, _titles, r * TitleStride, _titleLens[r])
+            BasaltDesktopIcons.DrawAppIcon(
+                win,
+                int32(14U * s),
+                int32(ry + (2U * s)),
+                20U * s,
+                BasaltAppIconKind(_iconKinds[r])
+            )
             BasaltDesktopCanvas.DrawTextAa(
                 win,
-                int32(18U * s),
-                int32(ry + (6U * s)),
+                int32(40U * s),
+                int32(ry + (7U * s)),
                 _fmt,
                 0,
                 len,
@@ -320,6 +342,10 @@ public class SwitcherView {
         _titleLens[a] = _titleLens[b]
         _titleLens[b] = tlen
 
+        let ticon = _iconKinds[a]
+        _iconKinds[a] = _iconKinds[b]
+        _iconKinds[b] = ticon
+
         var c int32 = 0
         while c < TitleStride {
             let ch = _titles[(a * TitleStride) + c]
@@ -350,12 +376,14 @@ public class SwitcherView {
         let nPins = [nextCap]uint32{}
         let nMru = [nextCap]uint32{}
         let nTitles = [nextCap * TitleStride]uint8{}
+        let nIcons = [nextCap]uint32{}
         let nLens = [nextCap]int32{}
         var i int32 = 0
         while i < _count {
             nIds[i] = _winIds[i]
             nPins[i] = _pins[i]
             nMru[i] = _mru[i]
+            nIcons[i] = _iconKinds[i]
             nLens[i] = _titleLens[i]
             var c int32 = 0
             while c < TitleStride {
@@ -368,17 +396,20 @@ public class SwitcherView {
         let oPins = _pins
         let oMru = _mru
         let oTitles = _titles
+        let oIcons = _iconKinds
         let oLens = _titleLens
         _winIds = nIds
         _pins = nPins
         _mru = nMru
         _titles = nTitles
+        _iconKinds = nIcons
         _titleLens = nLens
         _cap = nextCap
         SipHeap.Release(oIds)
         SipHeap.Release(oPins)
         SipHeap.Release(oMru)
         SipHeap.Release(oTitles)
+        SipHeap.Release(oIcons)
         SipHeap.Release(oLens)
         return true
     }

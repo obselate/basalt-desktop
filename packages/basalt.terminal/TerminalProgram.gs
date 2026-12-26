@@ -227,12 +227,12 @@ public class TerminalApp {
         if y >= tabH {
             return false
         }
-        let pad = 10U * s
+        let tabsStartX = 28U * s
         let slotW = 58U * s
-        if x < pad {
+        if x < tabsStartX {
             return false
         }
-        let idx = int32((x - pad) / slotW)
+        let idx = int32((x - tabsStartX) / slotW)
         if idx >= 0 && idx < _tabCount {
             _activeTab = idx
             return true
@@ -387,10 +387,12 @@ public class TerminalApp {
         let tabH = 26U * s
         win.FillRect(0U, 0U, w, tabH, 0xFF171E28U)
         win.FillRect(0U, tabH - s, w, s, 0xFF2B3442U)
+        BasaltDesktopIcons.DrawAppIcon(win, int32(8U * s), int32(6U * s), 14U * s, BasaltAppIconKind.Terminal)
+        let tabsStartX = 28U * s
         let slotW = 58U * s
         var t int32 = 0
         while t < _tabCount {
-            let tx = pad + (uint32(t) * slotW)
+            let tx = tabsStartX + (uint32(t) * slotW)
             if (tx + slotW) > w {
                 break
             }
@@ -403,7 +405,7 @@ public class TerminalApp {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
                 int32(tx),
-                int32(8U * s),
+                int32(9U * s),
                 _fmt,
                 0,
                 tLen,
@@ -417,9 +419,16 @@ public class TerminalApp {
             t = t + 1
         }
         if _tabCount < MaxTabs {
-            let plusX = pad + (uint32(_tabCount) * slotW)
-            if (plusX + (20U * s)) < w {
-                BasaltDesktopCanvas.DrawTextAa(win, int32(plusX), int32(8U * s), "[+]", 0xFF98A3B3U, s)
+            let plusX = tabsStartX + (uint32(_tabCount) * slotW)
+            if (plusX + (18U * s)) < w {
+                BasaltDesktopIcons.DrawGlyph(
+                    win,
+                    int32(plusX),
+                    int32(7U * s),
+                    12U * s,
+                    BasaltGlyphKind.Plus,
+                    0xFF98A3B3U
+                )
             }
         }
 

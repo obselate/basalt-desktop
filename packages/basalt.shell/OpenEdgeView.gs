@@ -27,6 +27,9 @@ public class OpenEdgeView {
     /// True while Open Edge was temporarily revealed over a maximized window via lower-left dwell or `Super`.
     public var IsRevealedOverMax bool = false
 
+    /// True while the Start overlay is open so the Basalt symbol highlights copper.
+    public var IsStartOpen bool = false
+
     /// App slot index whose window list popover is currently open, or `-1`.
     public var PopoverAppIdx int32 = -1
 
@@ -82,11 +85,15 @@ public class OpenEdgeView {
 
     /// Height in pixels of the Open Edge bar.
     /// @returns Bar height in pixels.
-    public func BarHeight() uint32 -> 42U * _scale
+    public func BarHeight() uint32 -> 48U * _scale
 
     /// Width in pixels of one icon cell.
     /// @returns Icon cell width in pixels.
-    private func CellWidth() uint32 -> 40U * _scale
+    private func CellWidth() uint32 -> 44U * _scale
+
+    /// Horizontal width of the divider gap between the Basalt Start mark and pinned application icons.
+    /// @returns Divider spacer width in pixels.
+    private func DividerGap() uint32 -> 10U * _scale
 
     /// Creates the bottom-left Open Edge overlay window and registers shell insets with `UI.COMP`.
     /// @param desktop Connected `UI.COMP` desktop session.
@@ -169,15 +176,60 @@ public class OpenEdgeView {
         let w = win.Width
         let h = win.Height
         let cellW = CellWidth()
+        let divGap = DividerGap()
+        let isLight = _theme.ActiveTheme == VulkanCapsuleProtocol.CompThemeGraphiteLight
         win.FillSolid(0x00000000U)
 
-        BasaltDesktopCanvas.FillRoundedRect(win, 0, 0, w, h, 6U * s, s, _theme.PanelBg(), _theme.Border())
-        _theme.DrawBasaltSymbol(win, int32(10U * s), int32(10U * s), 22U * s, _theme.AccentCopper())
+        let shadeEnd = if isLight {
+            0x66E4E0D8U
+        } else {
+            0x88070E19U
+        }
+        BasaltDesktopCanvas.FillLinearGradientRect(win, 0, 0, w, h, 0x00000000U, shadeEnd, false)
 
+        if IsStartOpen {
+            BasaltDesktopCanvas.FillRoundedRect(
+                win,
+                int32(4U * s),
+                int32(4U * s),
+                cellW - (4U * s),
+                h - (8U * s),
+                9U * s,
+                0U,
+                if isLight {
+                    0x441B1917U
+                } else {
+                    0x30FFFFFFU
+                },
+                0U
+            )
+        }
+        let markSz = 24U * s
+        let markX = 2U * s + ((cellW - markSz) / 2U)
+        let markY = (h - markSz) / 2U
+        let markCol = if IsStartOpen {
+            _theme.AccentCopper()
+        } else if isLight {
+            0xFF1B1917U
+        } else {
+            0xFFF1F3F5U
+        }
+        _theme.DrawBasaltSymbol(win, int32(markX), int32(markY), markSz, markCol)
+
+        let divX = (4U * s) + cellW + (divGap / 2U)
+        let divCol = if isLight {
+            0x551B1917U
+        } else {
+            0x55FFFFFFU
+        }
+        BasaltDesktopCanvas.FillRect(win, int32(divX), int32((h - (20U * s)) / 2U), s, 20U * s, divCol)
+
+        let iconsStartX = (4U * s) + cellW + divGap
+        let iconSz = 28U * s
         var idx int32 = 0
         while idx < _iconCount {
             let appIdx = _iconApps[idx]
-            let x = (4U * s) + (uint32(idx + 1) * cellW)
+            let x = iconsStartX + (uint32(idx) * cellW)
             if x + cellW > w {
                 break
             }
@@ -190,9 +242,13 @@ public class OpenEdgeView {
                     int32(4U * s),
                     cellW - (4U * s),
                     h - (8U * s),
-                    4U * s,
+                    9U * s,
                     s,
-                    _theme.HoverBg(),
+                    if isLight {
+                        0x44FFFFFFU
+                    } else {
+                        0x30FFFFFFU
+                    },
                     _theme.AccentCopper()
                 )
             } else if running {
@@ -202,52 +258,60 @@ public class OpenEdgeView {
                     int32(4U * s),
                     cellW - (4U * s),
                     h - (8U * s),
-                    4U * s,
+                    9U * s,
                     0U,
-                    _theme.CardBg(),
+                    if isLight {
+                        0x221B1917U
+                    } else {
+                        0x1CFFFFFFU
+                    },
                     0U
                 )
             }
-            let glyph = if _catalog.AppLabelLens[appIdx] > 0 {
-                _catalog.AppLabels[appIdx * ShellCatalogState.AppLabelStride]
-            } else {
-                63U
-            }
-            _tmpBuf[0] = glyph
-            BasaltDesktopCanvas.DrawTextAa(
-                win,
-                int32(x + (cellW / 2U) - (3U * s)),
-                int32(14U * s),
-                _tmpBuf,
-                0,
-                1,
-                if isFocusedApp {
-                    _theme.AccentCopper()
-                } else {
-                    _theme.TextPrimary()
-                },
-                s
+            let iconKind = BasaltDesktopIcons.ResolveAppIcon(
+                _catalog.AppIds,
+                appIdx * ShellCatalogState.AppIdStride,
+                _catalog.AppIdLens[appIdx]
             )
+            let iconX = x + ((cellW - iconSz) / 2U)
+            let iconY = (h - iconSz) / 2U
+            BasaltDesktopIcons.DrawAppIcon(win, int32(iconX), int32(iconY), iconSz, iconKind)
             if running {
                 let dotW = if _catalog.AppWinCount[appIdx] > 1 {
                     14U * s
                 } else {
-                    8U * s
+                    6U * s
                 }
-                win.FillRect(
-                    x + ((cellW - dotW) / 2U),
-                    h - (5U * s),
+                BasaltDesktopCanvas.FillRoundedRect(
+                    win,
+                    int32(x + ((cellW - dotW) / 2U)),
+                    int32(h - (5U * s)),
                     dotW,
-                    2U * s,
+                    3U * s,
+                    s,
+                    0U,
                     if isFocusedApp {
                         _theme.AccentCopper()
                     } else {
-                        _theme.TextMuted()
-                    }
+                        if isLight {
+                            0xFF1B1917U
+                        } else {
+                            0xFFF9FCFFU
+                        }
+                    },
+                    0U
                 )
             }
             if _catalog.AppAttention[appIdx] != 0U {
-                win.FillRect(x + cellW - (9U * s), 6U * s, 4U * s, 4U * s, ShellTheme.StatusAlert)
+                BasaltDesktopCanvas.FillCircle(
+                    win,
+                    int32(x + cellW - (8U * s)),
+                    int32(8U * s),
+                    3U * s,
+                    0U,
+                    ShellTheme.StatusAlert,
+                    0U
+                )
             }
             idx = idx + 1
         }
@@ -272,13 +336,17 @@ public class OpenEdgeView {
     ) bool {
         toggleStart = false
         let cellW = CellWidth()
-        let col = int32(relX / cellW)
-        if col <= 0 {
+        let startEnd = (4U * _scale) + cellW
+        if relX < startEnd {
             ClosePopover()
             toggleStart = true
             return true
         }
-        let iconIdx = col - 1
+        let iconsStartX = startEnd + DividerGap()
+        if relX < iconsStartX {
+            return false
+        }
+        let iconIdx = int32((relX - iconsStartX) / cellW)
         if iconIdx < 0 || iconIdx >= _iconCount {
             return false
         }
@@ -304,7 +372,7 @@ public class OpenEdgeView {
         }
 
         if isRight || IsAppFocused(appIdx) {
-            OpenPopover(desktop, appIdx, uint32(col) * cellW)
+            OpenPopover(desktop, appIdx, iconsStartX + (uint32(iconIdx) * cellW))
             return true
         }
 
@@ -533,7 +601,7 @@ public class OpenEdgeView {
         } else {
             _deskW
         }
-        let desiredW = (8U * _scale) + (uint32(MaxEdgeIcons + 1) * CellWidth())
+        let desiredW = (8U * _scale) + DividerGap() + (uint32(MaxEdgeIcons + 1) * CellWidth())
         let edgeW = if desiredW < maxW {
             desiredW
         } else {
@@ -594,12 +662,23 @@ public class OpenEdgeView {
             _theme.PanelBg(),
             _theme.Border()
         )
+        let iconKind = if PopoverAppIdx >= 0 && PopoverAppIdx < _catalog.AppCount {
+            BasaltDesktopIcons.ResolveAppIcon(
+                _catalog.AppIds,
+                PopoverAppIdx * ShellCatalogState.AppIdStride,
+                _catalog.AppIdLens[PopoverAppIdx]
+            )
+        } else {
+            BasaltAppIconKind.Generic
+        }
+        let iconSz = 16U * s
         var r int32 = 0
         while r < _popCount {
             let ry = uint32(r) * rowH
             if (ry + rowH) > pop.Height {
                 break
             }
+            BasaltDesktopIcons.DrawAppIcon(pop, int32(8U * s), int32(ry + ((rowH - iconSz) / 2U)), iconSz, iconKind)
             var len int32 = 0
             if _popWinPins[r] >= 1U && _popWinPins[r] <= 9U {
                 BasaltDesktopFormat.AppendChar(_tmpBuf, ref len, 64, 91U)
@@ -609,8 +688,8 @@ public class OpenEdgeView {
             BasaltDesktopFormat.AppendSlice(_tmpBuf, ref len, 64, _popTitles, r * PopTitleStride, _popTitleLens[r])
             BasaltDesktopCanvas.DrawTextAa(
                 pop,
-                int32(10U * s),
-                int32(ry + (7U * s)),
+                int32(30U * s),
+                int32(ry + (8U * s)),
                 _tmpBuf,
                 0,
                 len,

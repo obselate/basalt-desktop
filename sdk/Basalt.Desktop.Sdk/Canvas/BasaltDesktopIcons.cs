@@ -656,9 +656,9 @@ namespace Basalt.Desktop.Sdk
                     DrawArcPoly(s, ox + V24(12, sz), oy + V24(13, sz), V24T(80, sz), 3, 13, st, col);
                     break;
                 case BasaltGlyphKind.Restart:
-                    DrawArcPoly(s, ox + V24(12, sz), oy + V24(12, sz), V24T(78, sz), 2, 12, st, col);
-                    Ln(s, ox, oy, sz, 4, 4, 4, 10, st, col);
-                    Ln(s, ox, oy, sz, 4, 10, 10, 10, st, col);
+                    DrawArcPoly(s, ox + V24(12, sz), oy + V24(12, sz), V24T(78, sz), 13, 27, st, col);
+                    BasaltDesktopCanvas.DrawLineAaCore(s, ox + V24T(48, sz), oy + V24T(40, sz), ox + V24T(48, sz), oy + V24T(90, sz), st, col);
+                    BasaltDesktopCanvas.DrawLineAaCore(s, ox + V24T(48, sz), oy + V24T(90, sz), ox + V24T(98, sz), oy + V24T(90, sz), st, col);
                     break;
                 case BasaltGlyphKind.Workspaces:
                     RectStroke(s, ox, oy, sz, 3, 4, 11, 10, st, col);
@@ -723,9 +723,9 @@ namespace Basalt.Desktop.Sdk
                     Ln(s, ox, oy, sz, 5, 12, 19, 12, st, col);
                     break;
                 case BasaltGlyphKind.Refresh:
-                    DrawArcPoly(s, ox + V24(12, sz), oy + V24(12, sz), V24T(76, sz), 2, 12, st, col);
-                    Ln(s, ox, oy, sz, 4, 5, 4, 10, st, col);
-                    Ln(s, ox, oy, sz, 4, 10, 9, 10, st, col);
+                    DrawArcPoly(s, ox + V24(12, sz), oy + V24(12, sz), V24T(78, sz), 5, 19, st, col);
+                    BasaltDesktopCanvas.DrawLineAaCore(s, ox + V24T(192, sz), oy + V24T(40, sz), ox + V24T(192, sz), oy + V24T(90, sz), st, col);
+                    BasaltDesktopCanvas.DrawLineAaCore(s, ox + V24T(192, sz), oy + V24T(90, sz), ox + V24T(142, sz), oy + V24T(90, sz), st, col);
                     break;
                 case BasaltGlyphKind.Search:
                     BasaltDesktopCanvas.DrawCircleStrokeAaCore(s, ox + V24T(105, sz), oy + V24T(105, sz), V24T(68, sz), st, col);

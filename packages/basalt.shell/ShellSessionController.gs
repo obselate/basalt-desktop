@@ -382,6 +382,7 @@ public class ShellSessionController {
                 _workspaces.Close()
             } else {
                 _startPanel.Close()
+                _openEdge.IsStartOpen = false
                 Catalog.RefreshWindows(control, _activeWs)
                 let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
             }
@@ -719,6 +720,7 @@ public class ShellSessionController {
                 }
                 if closeStart {
                     _startPanel.Close()
+                    _openEdge.IsStartOpen = false
                 }
                 if openWs {
                     Catalog.RefreshWindows(control, _activeWs)
@@ -770,6 +772,7 @@ public class ShellSessionController {
                 if _startPanel.HandleKey(dir, ev.KeyCode, ev.UnicodeChar, out closeStart) {
                     if closeStart {
                         _startPanel.Close()
+                        _openEdge.IsStartOpen = false
                     }
                     needEdgeRedraw = true
                 }
@@ -832,6 +835,7 @@ public class ShellSessionController {
                 _workspaces.Close()
             } else {
                 _startPanel.Close()
+                _openEdge.IsStartOpen = false
                 Catalog.RefreshWindows(control, _activeWs)
                 let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
             }
@@ -856,6 +860,7 @@ public class ShellSessionController {
     private func ToggleStart(desktop BasaltDesktopSession, control BasaltShellControlSession, mode uint32) void {
         if _startPanel.StartWindow != nil && _startPanel.ActiveMode == mode {
             _startPanel.Close()
+            _openEdge.IsStartOpen = false
             return
         }
         _workspaces.Close()
@@ -868,7 +873,15 @@ public class ShellSessionController {
                 let _ = Catalog.RefreshNetworkStatus(dir)
             }
         }
-        let _ = _startPanel.Open(desktop, control, DeskWidth, DeskHeight, UiScale, mode, _openEdge.BarHeight())
+        _openEdge.IsStartOpen = _startPanel.Open(
+            desktop,
+            control,
+            DeskWidth,
+            DeskHeight,
+            UiScale,
+            mode,
+            _openEdge.BarHeight()
+        )
     }
 
     /// Populates a server-allocated VMO from `SUP.DIR` `DirOpListServices` and transfers a ReadOnly grant to <paramref name="clientEp"/>.

@@ -172,10 +172,10 @@ public class SystemMonitorApp {
                 } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerDown {
                     let s = scale
                     if ev.Y < (28U * s) {
-                        if ev.X < (92U * s) {
+                        if ev.X < (96U * s) {
                             _tab = 0
                             _scroll = 0
-                        } else if ev.X < (184U * s) {
+                        } else if ev.X < (186U * s) {
                             _tab = 1
                             _scroll = 0
                         } else if ev.X < (276U * s) {
@@ -327,44 +327,36 @@ public class SystemMonitorApp {
         let tabH = 28U * s
         win.FillRect(0U, 0U, w, tabH, 0xFF171E28U)
         win.FillRect(0U, tabH - s, w, s, 0xFF2B3442U)
-        BasaltDesktopCanvas.DrawTextAa(
-            win,
-            int32(pad),
-            int32(8U * s),
-            "Services",
-            if _tab == 0 {
-                0xFFD97736U
-            } else {
+        let svcCol = if _tab == 0 {
+            0xFFD97736U
+        } else {
+            0xFF98A3B3U
+        }
+        let pkgCol = if _tab == 1 {
+            0xFFD97736U
+        } else {
+            0xFF98A3B3U
+        }
+        let winCol = if _tab == 2 {
+            0xFFD97736U
+        } else {
+            0xFF98A3B3U
+        }
+        BasaltDesktopIcons.DrawGlyph(win, int32(pad), int32(7U * s), 14U * s, BasaltGlyphKind.Sliders, svcCol)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(pad + (18U * s)), int32(10U * s), "Services", svcCol, s)
+        BasaltDesktopIcons.DrawGlyph(win, int32(100U * s), int32(7U * s), 14U * s, BasaltGlyphKind.Grid, pkgCol)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(118U * s), int32(10U * s), "Packages", pkgCol, s)
+        BasaltDesktopIcons.DrawGlyph(win, int32(190U * s), int32(7U * s), 14U * s, BasaltGlyphKind.Workspaces, winCol)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(208U * s), int32(10U * s), "Windows", winCol, s)
+        if w > (310U * s) {
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(w - (26U * s)),
+                int32(7U * s),
+                14U * s,
+                BasaltGlyphKind.Refresh,
                 0xFF98A3B3U
-            },
-            s
-        )
-        BasaltDesktopCanvas.DrawTextAa(
-            win,
-            int32(96U * s),
-            int32(8U * s),
-            "Packages",
-            if _tab == 1 {
-                0xFFD97736U
-            } else {
-                0xFF98A3B3U
-            },
-            s
-        )
-        BasaltDesktopCanvas.DrawTextAa(
-            win,
-            int32(188U * s),
-            int32(8U * s),
-            "Windows",
-            if _tab == 2 {
-                0xFFD97736U
-            } else {
-                0xFF98A3B3U
-            },
-            s
-        )
-        if w > (360U * s) {
-            BasaltDesktopCanvas.DrawTextAa(win, int32(w - (110U * s)), int32(8U * s), "[Tab] [R] Ref", 0xFF64748BU, s)
+            )
         }
 
         let stripY = tabH + (4U * s)

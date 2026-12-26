@@ -27,6 +27,9 @@ public class StartPanelView {
     /// Current Start panel mode (`ModePinned`..`ModeNotifications`).
     public var ActiveMode uint32 = ModePinned
 
+    /// True while the inline Power confirmation strip is expanded in the footer.
+    private var _powerConfirmOpen bool = false
+
     /// Shared shell theme palette reference.
     private var _theme ShellTheme
 
@@ -102,6 +105,7 @@ public class StartPanelView {
             1U
         }
         ActiveMode = mode
+        _powerConfirmOpen = false
         _searchLen = 0
         _allScroll = 0
         _allSelected = 0
@@ -161,6 +165,7 @@ public class StartPanelView {
 
     /// Closes the Start overlay window.
     public func Close() void {
+        _powerConfirmOpen = false
         let win BasaltWindow? = StartWindow
         if win != nil {
             win.Dispose()
@@ -294,6 +299,7 @@ public class StartPanelView {
         let footerH = 38U * s
 
         if relY < headerH {
+            _powerConfirmOpen = false
             if w > (96U * s) && relX >= (w - (96U * s)) {
                 ActiveMode = if ActiveMode == ModeNotifications {
                     ModePinned
@@ -310,6 +316,26 @@ public class StartPanelView {
         }
 
         if h > footerH && relY >= (h - footerH) {
+            if _powerConfirmOpen {
+                let segW = w / 3U
+                if relX < segW {
+                    _placements.SaveCleanSession()
+                    let _ = BasaltSystemDirectory.RequestPower(dir, false)
+                    _powerConfirmOpen = false
+                    closeStart = true
+                    return true
+                }
+                if relX < (segW * 2U) {
+                    _placements.SaveCleanSession()
+                    let _ = BasaltSystemDirectory.RequestPower(dir, true)
+                    _powerConfirmOpen = false
+                    closeStart = true
+                    return true
+                }
+                _powerConfirmOpen = false
+                Render()
+                return true
+            }
             if relX < (124U * s) {
                 ActiveMode = if ActiveMode == ModeQuickSettings {
                     ModePinned
@@ -323,17 +349,22 @@ public class StartPanelView {
                 return true
             }
             if w > (86U * s) && relX >= (w - (86U * s)) {
-                _placements.SaveCleanSession()
-                let _ = BasaltSystemDirectory.RequestPower(dir, false)
-                closeStart = true
+                _powerConfirmOpen = true
+                Render()
                 return true
             }
-            if w > (176U * s) && relX >= (w - (176U * s)) {
+            if w > (192U * s) && relX >= (w - (192U * s)) {
                 openWorkspaces = true
                 closeStart = true
                 return true
             }
             return false
+        }
+
+        if _powerConfirmOpen {
+            _powerConfirmOpen = false
+            Render()
+            return true
         }
 
         let bodyY = relY - headerH
@@ -385,6 +416,11 @@ public class StartPanelView {
             return false
         }
         if keyCode == 0x1BU {
+            if _powerConfirmOpen {
+                _powerConfirmOpen = false
+                Render()
+                return true
+            }
             closeStart = true
             return true
         }
@@ -548,14 +584,13 @@ public class StartPanelView {
         BasaltDesktopCanvas.DrawTextAa(win, int32(14U * s), int32(14U * s), _fmt, 0, clockLen, _theme.TextPrimary(), s)
 
         var nLen int32 = 0
-        BasaltDesktopFormat.AppendLiteral(_fmt, ref nLen, _fmt.Length, "Alerts ")
         BasaltDesktopFormat.AppendU32(_fmt, ref nLen, _fmt.Length, uint32(_catalog.NotifUnread))
         if w > (96U * s) {
             BasaltDesktopCanvas.FillRoundedRect(
                 win,
-                int32(w - (94U * s)),
+                int32(w - (76U * s)),
                 int32(8U * s),
-                80U * s,
+                62U * s,
                 24U * s,
                 4U * s,
                 s,
@@ -566,9 +601,21 @@ public class StartPanelView {
                 },
                 _theme.Border()
             )
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(w - (66U * s)),
+                int32(13U * s),
+                14U * s,
+                BasaltGlyphKind.Bell,
+                if _catalog.NotifUnread > 0 {
+                    _theme.AccentCopper()
+                } else {
+                    _theme.TextPrimary()
+                }
+            )
             BasaltDesktopCanvas.DrawTextAa(
                 win,
-                int32(w - (84U * s)),
+                int32(w - (46U * s)),
                 int32(14U * s),
                 _fmt,
                 0,
@@ -596,37 +643,107 @@ public class StartPanelView {
 
         let fy = bodyBot
         win.FillRect(0U, fy, w, s, _theme.Border())
-        BasaltDesktopCanvas.DrawTextAa(
-            win,
-            int32(14U * s),
-            int32(fy + (12U * s)),
-            "Quick Settings",
-            if ActiveMode == ModeQuickSettings {
-                _theme.AccentCopper()
-            } else {
-                _theme.TextPrimary()
-            },
-            s
-        )
-        if w > (172U * s) {
-            BasaltDesktopCanvas.DrawTextAa(
+        if _powerConfirmOpen {
+            let segW = w / 3U
+            BasaltDesktopIcons.DrawGlyph(
                 win,
-                int32(w - (168U * s)),
-                int32(fy + (12U * s)),
-                "Workspaces",
-                _theme.TextPrimary(),
-                s
+                int32(14U * s),
+                int32(fy + (11U * s)),
+                14U * s,
+                BasaltGlyphKind.Power,
+                ShellTheme.StatusAlert
             )
-        }
-        if w > (80U * s) {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
-                int32(w - (76U * s)),
-                int32(fy + (12U * s)),
-                "Power",
+                int32(34U * s),
+                int32(fy + (13U * s)),
+                "Shut down",
                 ShellTheme.StatusAlert,
                 s
             )
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(segW + (14U * s)),
+                int32(fy + (11U * s)),
+                14U * s,
+                BasaltGlyphKind.Restart,
+                _theme.AccentCopper()
+            )
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(segW + (34U * s)),
+                int32(fy + (13U * s)),
+                "Reboot",
+                _theme.TextPrimary(),
+                s
+            )
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32((segW * 2U) + (14U * s)),
+                int32(fy + (11U * s)),
+                14U * s,
+                BasaltGlyphKind.Close,
+                _theme.TextMuted()
+            )
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32((segW * 2U) + (34U * s)),
+                int32(fy + (13U * s)),
+                "Cancel",
+                _theme.TextMuted(),
+                s
+            )
+        } else {
+            let quickCol = if ActiveMode == ModeQuickSettings {
+                _theme.AccentCopper()
+            } else {
+                _theme.TextPrimary()
+            }
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(14U * s),
+                int32(fy + (11U * s)),
+                14U * s,
+                BasaltGlyphKind.Sliders,
+                quickCol
+            )
+            BasaltDesktopCanvas.DrawTextAa(win, int32(34U * s), int32(fy + (13U * s)), "Quick", quickCol, s)
+            if w > (192U * s) {
+                BasaltDesktopIcons.DrawGlyph(
+                    win,
+                    int32(w - (184U * s)),
+                    int32(fy + (11U * s)),
+                    14U * s,
+                    BasaltGlyphKind.Workspaces,
+                    _theme.TextPrimary()
+                )
+                BasaltDesktopCanvas.DrawTextAa(
+                    win,
+                    int32(w - (164U * s)),
+                    int32(fy + (13U * s)),
+                    "Workspaces",
+                    _theme.TextPrimary(),
+                    s
+                )
+            }
+            if w > (86U * s) {
+                BasaltDesktopIcons.DrawGlyph(
+                    win,
+                    int32(w - (76U * s)),
+                    int32(fy + (11U * s)),
+                    14U * s,
+                    BasaltGlyphKind.Power,
+                    ShellTheme.StatusAlert
+                )
+                BasaltDesktopCanvas.DrawTextAa(
+                    win,
+                    int32(w - (56U * s)),
+                    int32(fy + (13U * s)),
+                    "Power",
+                    ShellTheme.StatusAlert,
+                    s
+                )
+            }
         }
         let _ = win.Present(VulkanCapsuleProtocol.PresentFlagMirrorGop | VulkanCapsuleProtocol.PresentFlagSkipHash)
     }
@@ -656,7 +773,8 @@ public class StartPanelView {
             w
         }
         let cellW = innerW / uint32(cols)
-        let cellH = 62U * s
+        let cellH = 68U * s
+        let iconSz = 32U * s
         var placed int32 = 0
         var i int32 = 0
         while i < _catalog.AppCount && placed < 16 {
@@ -674,18 +792,37 @@ public class StartPanelView {
                     int32(cy + (4U * s)),
                     cellW - (8U * s),
                     cellH - (8U * s),
-                    4U * s,
+                    6U * s,
                     s,
                     _theme.CardBg(),
                     _theme.Border()
                 )
+                let iconKind = BasaltDesktopIcons.ResolveAppIcon(
+                    _catalog.AppIds,
+                    i * ShellCatalogState.AppIdStride,
+                    _catalog.AppIdLens[i]
+                )
+                BasaltDesktopIcons.DrawAppIcon(
+                    win,
+                    int32(cx + ((cellW - iconSz) / 2U)),
+                    int32(cy + (10U * s)),
+                    iconSz,
+                    iconKind
+                )
+                let lblLen = _catalog.AppLabelLens[i]
+                let lblW = BasaltDesktopCanvas.MeasureTextWidth(lblLen, s)
+                let lblX = if cellW > lblW {
+                    cx + ((cellW - lblW) / 2U)
+                } else {
+                    cx + (6U * s)
+                }
                 BasaltDesktopCanvas.DrawTextAa(
                     win,
-                    int32(cx + (10U * s)),
-                    int32(cy + (24U * s)),
+                    int32(lblX),
+                    int32(cy + (47U * s)),
                     _catalog.AppLabels,
                     i * ShellCatalogState.AppLabelStride,
-                    _catalog.AppLabelLens[i],
+                    lblLen,
                     _theme.TextPrimary(),
                     s
                 )
@@ -702,14 +839,15 @@ public class StartPanelView {
     /// @param s HiDPI scale factor.
     private func RenderAllAppsBody(win BasaltWindow, topY uint32, botY uint32, s uint32) void {
         let w = win.Width
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
-            int32(14U * s),
-            int32(topY + (10U * s)),
-            "< Pinned",
-            _theme.AccentCopper(),
-            s
+            int32(12U * s),
+            int32(topY + (8U * s)),
+            14U * s,
+            BasaltGlyphKind.ChevronLeft,
+            _theme.AccentCopper()
         )
+        BasaltDesktopCanvas.DrawTextAa(win, int32(28U * s), int32(topY + (11U * s)), "Pinned", _theme.AccentCopper(), s)
         let searchW = if w > (112U * s) {
             w - (112U * s)
         } else {
@@ -726,11 +864,19 @@ public class StartPanelView {
             _theme.CardBg(),
             _theme.Border()
         )
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(90U * s),
+            int32(topY + (11U * s)),
+            13U * s,
+            BasaltGlyphKind.Search,
+            _theme.TextMuted()
+        )
         if _searchLen > 0 {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
-                int32(92U * s),
-                int32(topY + (12U * s)),
+                int32(108U * s),
+                int32(topY + (13U * s)),
                 _searchBuf,
                 0,
                 _searchLen,
@@ -740,8 +886,8 @@ public class StartPanelView {
         } else {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
-                int32(92U * s),
-                int32(topY + (12U * s)),
+                int32(108U * s),
+                int32(topY + (13U * s)),
                 "Search apps...",
                 _theme.TextMuted(),
                 s
@@ -774,9 +920,15 @@ public class StartPanelView {
                     0U
                 )
             }
+            let iconKind = BasaltDesktopIcons.ResolveAppIcon(
+                _catalog.AppIds,
+                appIdx * ShellCatalogState.AppIdStride,
+                _catalog.AppIdLens[appIdx]
+            )
+            BasaltDesktopIcons.DrawAppIcon(win, int32(18U * s), int32(ry + (3U * s)), 18U * s, iconKind)
             BasaltDesktopCanvas.DrawTextAa(
                 win,
-                int32(20U * s),
+                int32(42U * s),
                 int32(ry + (7U * s)),
                 _catalog.AppLabels,
                 appIdx * ShellCatalogState.AppLabelStride,
@@ -835,9 +987,17 @@ public class StartPanelView {
         BasaltDesktopFormat.AppendLiteral(_fmt, ref bLen, _fmt.Length, "Display Brightness: ")
         BasaltDesktopFormat.AppendU32(_fmt, ref bLen, _fmt.Length, _catalog.Brightness)
         BasaltDesktopFormat.AppendChar(_fmt, ref bLen, _fmt.Length, 37U)
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(16U * s),
+            int32(topY + (37U * s)),
+            14U * s,
+            BasaltGlyphKind.Brightness,
+            _theme.AccentCopper()
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(36U * s),
             int32(topY + (40U * s)),
             _fmt,
             0,
@@ -855,19 +1015,31 @@ public class StartPanelView {
         win.FillRect(16U * s, topY + (58U * s), fillW, 8U * s, _theme.AccentCopper())
 
         var netLen int32 = 0
+        var netGlyph = BasaltGlyphKind.Offline
         if _catalog.WifiInstalled && _catalog.WifiState == 6U {
             BasaltDesktopFormat.AppendLiteral(_fmt, ref netLen, _fmt.Length, "Network: Wi-Fi Connected")
+            netGlyph = BasaltGlyphKind.Wifi
         } else if _catalog.WifiInstalled && _catalog.WifiState == 1U {
             BasaltDesktopFormat.AppendLiteral(_fmt, ref netLen, _fmt.Length, "Network: Wi-Fi Scanning")
+            netGlyph = BasaltGlyphKind.Wifi
         } else if _catalog.NetNicKind != InputNetworkProtocol.NicKindNone && _catalog.NetIpv4 != 0U {
             BasaltDesktopFormat.AppendLiteral(_fmt, ref netLen, _fmt.Length, "Network: Ethernet ")
             BasaltDesktopFormat.AppendIpv4(_fmt, ref netLen, _fmt.Length, _catalog.NetIpv4)
+            netGlyph = BasaltGlyphKind.Wired
         } else {
             BasaltDesktopFormat.AppendLiteral(_fmt, ref netLen, _fmt.Length, "Network: Offline (Click DHCP)")
         }
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(16U * s),
+            int32(topY + (81U * s)),
+            14U * s,
+            netGlyph,
+            _theme.TextPrimary()
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(36U * s),
             int32(topY + (84U * s)),
             _fmt,
             0,
@@ -876,9 +1048,21 @@ public class StartPanelView {
             s
         )
 
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(16U * s),
+            int32(topY + (113U * s)),
+            14U * s,
+            BasaltGlyphKind.Moon,
+            if _catalog.DoNotDisturb {
+                _theme.AccentCopper()
+            } else {
+                _theme.TextMuted()
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(36U * s),
             int32(topY + (116U * s)),
             if _catalog.DoNotDisturb {
                 "Do Not Disturb: ON  (click to toggle)"
@@ -893,9 +1077,17 @@ public class StartPanelView {
         BasaltDesktopFormat.AppendLiteral(_fmt, ref tLen, _fmt.Length, "Toast Duration: ")
         BasaltDesktopFormat.AppendU32(_fmt, ref tLen, _fmt.Length, _catalog.NotificationSeconds)
         BasaltDesktopFormat.AppendLiteral(_fmt, ref tLen, _fmt.Length, "s (click to cycle)")
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(16U * s),
+            int32(topY + (145U * s)),
+            14U * s,
+            BasaltGlyphKind.Bell,
+            _theme.TextMuted()
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(36U * s),
             int32(topY + (148U * s)),
             _fmt,
             0,
@@ -920,10 +1112,18 @@ public class StartPanelView {
             _theme.CardBg(),
             _theme.AccentCopper()
         )
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(26U * s),
+            int32(topY + (251U * s)),
+            14U * s,
+            BasaltGlyphKind.SettingsGear,
+            _theme.AccentCopper()
+        )
         BasaltDesktopCanvas.DrawTextAa(
             win,
-            int32(30U * s),
-            int32(topY + (252U * s)),
+            int32(46U * s),
+            int32(topY + (253U * s)),
             "Open Settings",
             _theme.TextPrimary(),
             s
@@ -1066,7 +1266,7 @@ public class StartPanelView {
             if cellW == 0U {
                 return false
             }
-            let cellH = 62U * s
+            let cellH = 68U * s
             let col = int32((relX - leftPad) / cellW)
             let row = int32((bodyY - (34U * s)) / cellH)
             if col >= 0 && col < cols && row >= 0 {

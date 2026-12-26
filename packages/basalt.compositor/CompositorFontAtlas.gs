@@ -18,17 +18,26 @@ public shared class CompositorFontAtlas {
     /// Base glyph cell height in pixels at 1x UI scale.
     public const BaseCellH uint32 = 12U
 
+    /// Base square pixel size of the baked Basalt three-column mark at 1x UI scale.
+    public const BaseMarkSize uint32 = 16U
+
     /// Active scaled glyph cell width in pixels.
     public var CellWidth uint32 = 8U
 
     /// Active scaled glyph cell height in pixels.
     public var CellHeight uint32 = 12U
 
+    /// Active scaled square size of the baked Basalt three-column mark.
+    public var MarkSize uint32 = 16U
+
+    /// Atlas Y offset in pixels where the baked Basalt three-column mark begins.
+    public var MarkOffsetY uint32 = 72U
+
     /// Total R8_UNORM atlas width in pixels.
     public var AtlasWidth uint32 = 128U
 
     /// Total R8_UNORM atlas height in pixels.
-    public var AtlasHeight uint32 = 72U
+    public var AtlasHeight uint32 = 88U
 
     /// Page-aligned byte length of the allocated atlas VMO.
     public var AtlasByteLength uint64 = 12288UL
@@ -46,8 +55,10 @@ public shared class CompositorFontAtlas {
         }
         CellWidth = BaseCellW * scale
         CellHeight = BaseCellH * scale
+        MarkSize = BaseMarkSize * scale
+        MarkOffsetY = AtlasRows * CellHeight
         AtlasWidth = AtlasCols * CellWidth
-        AtlasHeight = AtlasRows * CellHeight
+        AtlasHeight = MarkOffsetY + MarkSize
         let rawBytes = uint64(AtlasWidth) * uint64(AtlasHeight)
         AtlasByteLength = (rawBytes + 4095UL) & 0xFFFFFFFFFFFFF000UL
 
@@ -77,6 +88,7 @@ public shared class CompositorFontAtlas {
             BakeGlyphAa(mapped, AtlasWidth, cellX, cellY, scale, code)
             code = code + 1U
         }
+        BakeBasaltMark(mapped, AtlasWidth, MarkOffsetY, MarkSize)
 
         SipAbi.MemoryFence()
         let _ = SipAbi.VmoUnmap(0UL, vmo, mapped, 0UL, AtlasByteLength)
@@ -207,6 +219,61 @@ public shared class CompositorFontAtlas {
             )
             drawnW = drawnW + CellWidth
             i = i + 1U
+        }
+    }
+
+    /// Emits a VkCmdBlitAlphaMask packet drawing the baked three-column angled Basalt mark.
+    /// @param cmdBuf Writable command buffer virtual base address.
+    /// @param cursor Current command buffer byte cursor updated in place.
+    /// @param cmdLimit Exclusive upper byte bound reserving room for VkCmdEndRendering.
+    /// @param atlasImgId Registered GPU.VK R8_UNORM glyph atlas image identifier.
+    /// @param dstX Destination left pixel X coordinate.
+    /// @param dstY Destination top pixel Y coordinate.
+    /// @param colorBgra 32-bit B8G8R8A8 mark tint color.
+    public func EmitBasaltMark(
+        cmdBuf uint64,
+        ref cursor uint64,
+        cmdLimit uint64,
+        atlasImgId uint32,
+        dstX int32,
+        dstY int32,
+        colorBgra uint32
+    ) void {
+        if atlasImgId == 0U || MarkSize == 0U || (cursor + 40UL) > cmdLimit {
+            return
+        }
+        cursor = VulkanCapsuleProtocol.WriteCmdBlitAlphaMask(
+            cmdBuf,
+            cursor,
+            atlasImgId,
+            colorBgra,
+            0U,
+            MarkOffsetY,
+            dstX,
+            dstY,
+            MarkSize,
+            MarkSize
+        )
+    }
+
+    /// Bakes the 4x4 supersampled three-column Basalt mark into the R8_UNORM atlas VMO.
+    /// @param atlasBase Writable atlas VMO base address.
+    /// @param atlasStride Atlas row stride in bytes.
+    /// @param startY Top Y pixel offset for the mark tile.
+    /// @param size Square mark dimension in pixels.
+    private func BakeBasaltMark(atlasBase uint64, atlasStride uint32, startY uint32, size uint32) void {
+        let stride64 = uint64(atlasStride)
+        var py uint32 = 0U
+        while py < size {
+            var px uint32 = 0U
+            while px < size {
+                let cov = BasaltDesktopIcons.SampleBasaltMarkCoverage(px, py, size)
+                if cov > 0U {
+                    SipAbi.WriteU8(atlasBase + (uint64(startY + py) * stride64) + uint64(px), uint8(cov))
+                }
+                px = px + 1U
+            }
+            py = py + 1U
         }
     }
 

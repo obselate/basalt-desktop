@@ -299,7 +299,15 @@ public class WorkspaceOverviewView {
         BasaltDesktopFormat.AppendLiteral(_fmt, ref hdrLen, _fmt.Length, "Linked Workspaces (")
         BasaltDesktopFormat.AppendU32(_fmt, ref hdrLen, _fmt.Length, uint32(_count))
         BasaltDesktopFormat.AppendChar(_fmt, ref hdrLen, _fmt.Length, 41U)
-        BasaltDesktopCanvas.DrawTextAa(win, int32(14U * s), int32(14U * s), _fmt, 0, hdrLen, _theme.AccentCopper(), s)
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(14U * s),
+            int32(11U * s),
+            14U * s,
+            BasaltGlyphKind.Workspaces,
+            _theme.AccentCopper()
+        )
+        BasaltDesktopCanvas.DrawTextAa(win, int32(34U * s), int32(14U * s), _fmt, 0, hdrLen, _theme.AccentCopper(), s)
         let rowH = 32U * s
         let bodyBottom = if win.Height > (46U * s) {
             win.Height - (46U * s)
@@ -367,13 +375,13 @@ public class WorkspaceOverviewView {
                 s
             )
             if _count > 1 && winCount == 0U && win.Width > (48U * s) {
-                BasaltDesktopCanvas.DrawTextAa(
+                BasaltDesktopIcons.DrawGlyph(
                     win,
-                    int32(win.Width - (40U * s)),
+                    int32(win.Width - (36U * s)),
                     int32(ry + (8U * s)),
-                    "[x]",
-                    ShellTheme.StatusAlert,
-                    s
+                    12U * s,
+                    BasaltGlyphKind.Close,
+                    ShellTheme.StatusAlert
                 )
             }
             i = i + 1
@@ -395,11 +403,19 @@ public class WorkspaceOverviewView {
             _theme.CardBg(),
             _theme.AccentCopper()
         )
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(22U * s),
+            int32(btnY + (6U * s)),
+            14U * s,
+            BasaltGlyphKind.Plus,
+            _theme.AccentCopper()
+        )
         BasaltDesktopCanvas.DrawTextAa(
             win,
-            int32(26U * s),
-            int32(btnY + (7U * s)),
-            "+ New Workspace",
+            int32(40U * s),
+            int32(btnY + (8U * s)),
+            "New Workspace",
             _theme.TextPrimary(),
             s
         )

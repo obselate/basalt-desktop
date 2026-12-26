@@ -534,9 +534,21 @@ public class SettingsApp {
         }
         win.FillSolid(0xFF10151CU)
 
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(9U * s),
+            14U * s,
+            BasaltGlyphKind.SettingsGear,
+            if _focusSection == 0 {
+                0xFFD97736U
+            } else {
+                0xFF98A3B3U
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(12U * s),
             "Appearance (Theme)",
             if _focusSection == 0 {
@@ -568,9 +580,21 @@ public class SettingsApp {
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Brightness: ")
         BasaltDesktopFormat.AppendU32(_row, ref len, _row.Length, _brightness)
         BasaltDesktopFormat.AppendChar(_row, ref len, _row.Length, 37U)
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(91U * s),
+            14U * s,
+            BasaltGlyphKind.Brightness,
+            if _focusSection == 1 {
+                0xFFD97736U
+            } else {
+                0xFF98A3B3U
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(94U * s),
             _row,
             0,
@@ -594,9 +618,21 @@ public class SettingsApp {
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Toast Duration: ")
         BasaltDesktopFormat.AppendU32(_row, ref len, _row.Length, _notifSec)
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "s  (click / Left-Right)")
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(129U * s),
+            14U * s,
+            BasaltGlyphKind.Bell,
+            if _focusSection == 2 {
+                0xFFD97736U
+            } else {
+                0xFF98A3B3U
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(132U * s),
             _row,
             0,
@@ -609,9 +645,21 @@ public class SettingsApp {
             s
         )
 
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(155U * s),
+            14U * s,
+            BasaltGlyphKind.Moon,
+            if _doNotDisturb || _focusSection == 3 {
+                0xFFD97736U
+            } else {
+                0xFF98A3B3U
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(158U * s),
             if _doNotDisturb {
                 "Do Not Disturb: ON  (click / Space)"
@@ -628,15 +676,19 @@ public class SettingsApp {
 
         len = 0
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Network: ")
+        var netGlyph = BasaltGlyphKind.Offline
         if _wifiInstalled && _wifiState == 6U {
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Wi-Fi Connected")
+            netGlyph = BasaltGlyphKind.Wifi
         } else if _netNicKind != InputNetworkProtocol.NicKindNone && _netIpv4 != 0U {
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Ethernet ")
             BasaltDesktopFormat.AppendIpv4(_row, ref len, _row.Length, _netIpv4)
+            netGlyph = BasaltGlyphKind.Wired
         } else {
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Offline")
         }
-        BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(182U * s), _row, 0, len, 0xFF98A3B3U, s)
+        BasaltDesktopIcons.DrawGlyph(win, int32(pad), int32(179U * s), 14U * s, netGlyph, 0xFF98A3B3U)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(pad + (20U * s)), int32(182U * s), _row, 0, len, 0xFF98A3B3U, s)
 
         BasaltDesktopCanvas.DrawTextAa(
             win,
