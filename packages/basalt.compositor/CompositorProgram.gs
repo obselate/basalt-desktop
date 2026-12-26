@@ -328,11 +328,18 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
         } else if op == VulkanCapsuleProtocol.CompOpQueryDisplayInfo {
             if CompositorScene.InteractiveMode && CompositorScene.SyncDisplayFromGpu() {
                 if let hid = _hidSession {
-                    let _ = hid.Call(
+                    let _ = SipServiceProtocol.SendRequestAndSignal(
+                        hid.Endpoint,
+                        hid.RingAddress,
                         InputNetworkProtocol.HidOpSetBounds,
                         0U,
+                        0UL,
                         uint64(CompositorScene.ActiveWidth),
-                        uint64(CompositorScene.ActiveHeight)
+                        uint64(CompositorScene.ActiveHeight),
+                        0UL,
+                        0UL,
+                        0UL,
+                        0UL
                     )
                 }
             }
@@ -599,7 +606,11 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
         }
 
         let hid ServiceSession? = _hidSession
-        if hid == nil || !_hidAwaitInFlight {
+        if hid == nil {
+            return false
+        }
+        if !_hidAwaitInFlight {
+            ArmHidAwait(hid)
             return false
         }
         var didWork = false
@@ -617,52 +628,18 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
             }
             drained = drained + 1
             didWork = true
+            if rId != _hidReqId {
+                continue
+            }
             _hidAwaitInFlight = false
             if st == SipServiceProtocol.RpcOk {
-                var cx = uint32(e1 & 0xFFFFFFFFUL)
-                var cy = uint32(e1 >> 32)
-                var buttons = uint32(e2 & 0xFFFFFFFFUL)
-                var wheelX = InputNetworkProtocol.UnpackHidWheelX(e2)
-                var wheelY = InputNetworkProtocol.UnpackHidWheelY(e2)
+                let cx = uint32(e1 & 0xFFFFFFFFUL)
+                let cy = uint32(e1 >> 32)
+                let buttons = uint32(e2 & 0xFFFFFFFFUL)
+                let wheelX = InputNetworkProtocol.UnpackHidWheelX(e2)
+                let wheelY = InputNetworkProtocol.UnpackHidWheelY(e2)
                 let ev0 = uint32(e0 & 0xFFFFFFFFUL)
                 let ev1 = uint32(e0 >> 32)
-                if ev0 == 0U &&
-                    ev1 == 0U &&
-                    wheelX == 0 &&
-                    wheelY == 0 &&
-                    buttons == _hidPrevButtons &&
-                    (cx != _hidPrevX || cy != _hidPrevY) {
-                    var coalesceCount int32 = 0
-                    while coalesceCount < 8 {
-                        let pollRep = hid.Call(InputNetworkProtocol.HidOpAwaitEvents, 0U, 0UL)
-                        if pollRep.Status != SipServiceProtocol.RpcOk {
-                            break
-                        }
-                        let pe0 = pollRep.Res0
-                        let pe1 = pollRep.Res1
-                        let pe2 = pollRep.Res2
-                        let pcx = uint32(pe1 & 0xFFFFFFFFUL)
-                        let pcy = uint32(pe1 >> 32)
-                        let pbtn = uint32(pe2 & 0xFFFFFFFFUL)
-                        let pwx = InputNetworkProtocol.UnpackHidWheelX(pe2)
-                        let pwy = InputNetworkProtocol.UnpackHidWheelY(pe2)
-                        if pcx == cx && pcy == cy && pbtn == buttons && pwx == 0 && pwy == 0 && pe0 == 0UL {
-                            break
-                        }
-                        cx = pcx
-                        cy = pcy
-                        buttons = pbtn
-                        wheelX = pwx
-                        wheelY = pwy
-                        e0 = pe0
-                        coalesceCount = coalesceCount + 1
-                        if pbtn != _hidPrevButtons || pwx != 0 || pwy != 0 || pe0 != 0UL {
-                            break
-                        }
-                    }
-                }
-                let finalEv0 = uint32(e0 & 0xFFFFFFFFUL)
-                let finalEv1 = uint32(e0 >> 32)
                 if cx != _hidPrevX || cy != _hidPrevY || buttons != _hidPrevButtons {
                     _hidPrevX = cx
                     _hidPrevY = cy
@@ -692,16 +669,15 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
                     )
                     needPresent = true
                 }
-                if finalEv0 != 0U {
-                    DispatchHidKey(finalEv0)
+                if ev0 != 0U {
+                    DispatchHidKey(ev0)
                     needPresent = true
                 }
-                if finalEv1 != 0U {
-                    DispatchHidKey(finalEv1)
+                if ev1 != 0U {
+                    DispatchHidKey(ev1)
                     needPresent = true
                 }
             }
-            ArmHidAwait(hid)
         }
         if needPresent {
             var f0 uint64 = 0UL
@@ -715,6 +691,9 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
                 out f2,
                 out f3
             )
+        }
+        if !_hidAwaitInFlight {
+            ArmHidAwait(hid)
         }
         return didWork
     }
