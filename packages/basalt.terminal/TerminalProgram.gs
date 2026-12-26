@@ -32,6 +32,15 @@ public class TerminalApp {
     /// Reusable 96-byte ASCII scratch buffer for tab labels and prompt display.
     private var _fmt[]uint8 = [96]uint8{}
 
+    /// Reusable clipboard and file picker UTF-8 transfer buffer.
+    private var _clipBuf[]uint8 = [256]uint8{}
+
+    /// Active pending trusted permission prompt identifier, or 0 when idle.
+    private var _pendingPermId uint32 = 0U
+
+    /// Active pending shell file picker identifier, or 0 when idle.
+    private var _pendingPickerId uint32 = 0U
+
     /// Active desktop semantic color palette synchronized with `UI.COMP`.
     private var _theme BasaltDesktopTheme = BasaltDesktopTheme.FromId(0U)
 
@@ -105,66 +114,85 @@ public class TerminalApp {
         SyncSharedTitleBarRegion(win, scale)
         Render(win, scale)
 
+        let pollSlice = if app.TscHz >= 1000UL {
+            app.TscHz / 10UL
+        } else {
+            100000000UL
+        }
         var running = true
         var ev BasaltWindowEvent = default
         while running {
-            let st = desktop.WaitEvent(out ev, SipAbi.NoDeadline)
-            if st == SipServiceProtocol.RpcErrPeerClosed || st < 0 {
+            let waitLimit = if _pendingPermId != 0U || _pendingPickerId != 0U {
+                pollSlice
+            } else {
+                SipAbi.NoDeadline
+            }
+            let st = desktop.WaitEvent(out ev, waitLimit)
+            if st == SipServiceProtocol.RpcErrPeerClosed {
                 break
             }
             var dirty = false
-            while true {
-                if ev.Kind == VulkanCapsuleProtocol.CompEventCloseRequested {
-                    running = false
-                    break
-                }
-                if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
-                    _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
-                    dirty = true
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
-                    if ev.UiScale >= 2U {
-                        scale = 2U
-                    } else if ev.UiScale == 1U {
-                        scale = 1U
+            if st == SipServiceProtocol.RpcOk {
+                while true {
+                    if ev.Kind == VulkanCapsuleProtocol.CompEventCloseRequested {
+                        running = false
+                        break
                     }
-                    if ev.Width >= 240U && ev.Height >= 160U {
-                        let _ = win.Resize(ev.Width, ev.Height)
-                        SyncSharedTitleBarRegion(win, scale)
+                    if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
+                        _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
                         dirty = true
-                    }
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
-                    let tab TerminalTab? = ActiveTab()
-                    if tab != nil {
-                        let step = if ev.DeltaY > 0 {
-                            2
-                        } else {
-                            -2
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
+                        if ev.UiScale >= 2U {
+                            scale = 2U
+                        } else if ev.UiScale == 1U {
+                            scale = 1U
                         }
-                        if tab.ScrollBy(step, ComputeMaxRows(win.Height, scale)) {
+                        if ev.Width >= 240U && ev.Height >= 160U {
+                            let _ = win.Resize(ev.Width, ev.Height)
+                            SyncSharedTitleBarRegion(win, scale)
+                            dirty = true
+                        }
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
+                        let tab TerminalTab? = ActiveTab()
+                        if tab != nil {
+                            let step = if ev.DeltaY > 0 {
+                                2
+                            } else {
+                                -2
+                            }
+                            if tab.ScrollBy(step, ComputeMaxRows(win.Height, scale)) {
+                                dirty = true
+                            }
+                        }
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerDown {
+                        if HandlePointerDown(app.AppFs, win, scale, ev.X, ev.Y) {
+                            dirty = true
+                        }
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventKeyDown {
+                        if HandleKey(
+                            app,
+                            desktop,
+                            shell,
+                            win,
+                            scale,
+                            ev.KeyCode,
+                            ev.KeyModifiers,
+                            ev.UnicodeChar,
+                            ref running
+                        ) {
                             dirty = true
                         }
                     }
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerDown {
-                    if HandlePointerDown(app.AppFs, win, scale, ev.X, ev.Y) {
-                        dirty = true
-                    }
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventKeyDown {
-                    if HandleKey(
-                        app,
-                        desktop,
-                        shell,
-                        win,
-                        scale,
-                        ev.KeyCode,
-                        ev.KeyModifiers,
-                        ev.UnicodeChar,
-                        ref running
-                    ) {
-                        dirty = true
+                    if !desktop.PollEvent(out ev) {
+                        break
                     }
                 }
-                if !desktop.PollEvent(out ev) {
-                    break
+            } else if st < 0 && st != int32(BasaltStatus.TimedOut) {
+                break
+            }
+            if running && (_pendingPermId != 0U || _pendingPickerId != 0U) {
+                if PollPendingShellRequests(shell) {
+                    dirty = true
                 }
             }
             if running && dirty {
@@ -324,6 +352,47 @@ public class TerminalApp {
             CloseActiveTab(ref running)
             return true
         }
+        if isCtrl && (keyCode == 99U || keyCode == 67U) {
+            let tabCopy TerminalTab? = ActiveTab()
+            if tabCopy != nil && shell != nil {
+                var seq uint32 = 0U
+                if tabCopy.InputLen > 0 {
+                    let _ = shell.SetClipboardText(tabCopy.Input, 0, tabCopy.InputLen, out seq)
+                    tabCopy.PushLiteral("Copied input line")
+                } else if tabCopy.LineTotal > 0 {
+                    let lastSlot = (tabCopy.LineTotal - 1) % TerminalTab.MaxLines
+                    let _ = shell.SetClipboardText(
+                        tabCopy.Lines,
+                        lastSlot * TerminalTab.LineStride,
+                        tabCopy.LineLens[lastSlot],
+                        out seq
+                    )
+                    tabCopy.PushLiteral("Copied last line")
+                }
+                return true
+            }
+            return false
+        }
+        if isCtrl && (keyCode == 118U || keyCode == 86U) {
+            let tabPaste TerminalTab? = ActiveTab()
+            if tabPaste != nil && shell != nil {
+                var got int32 = 0
+                var seq uint32 = 0U
+                let clipSt = shell.GetClipboardText(_clipBuf, 0, _clipBuf.Length, out got, out seq, 0U)
+                if clipSt == SipServiceProtocol.RpcOk && got > 0 {
+                    var i int32 = 0
+                    while i < got {
+                        let ch = _clipBuf[i]
+                        if ch >= 32U && ch <= 126U {
+                            let _ = tabPaste.InsertChar(ch)
+                        }
+                        i = i + 1
+                    }
+                    return true
+                }
+            }
+            return false
+        }
         if keyCode == 0x09U {
             if _tabCount > 1 {
                 _activeTab = (_activeTab + 1) % _tabCount
@@ -338,7 +407,16 @@ public class TerminalApp {
         }
         if keyCode == 10U || keyCode == 13U {
             var keepRunning = true
-            _engine.Execute(tab, app, desktop, shell, ref keepRunning)
+            _engine.Execute(
+                tab,
+                app,
+                desktop,
+                shell,
+                win.WindowId,
+                ref _pendingPermId,
+                ref _pendingPickerId,
+                ref keepRunning
+            )
             SaveHistory(app.AppFs, tab)
             if !keepRunning {
                 CloseActiveTab(ref running)
@@ -395,6 +473,68 @@ public class TerminalApp {
             return tab.InsertChar(uint8(unicodeChar))
         }
         return false
+    }
+
+    /// Polls any pending `UI.SHELL` permission prompt or file picker request without busy-spinning when idle.
+    /// @param shell Optional connected `UI.SHELL` client.
+    /// @returns True when a pending request completed and output was added.
+    private func PollPendingShellRequests(shell BasaltShellClient?) bool {
+        let tab TerminalTab? = ActiveTab()
+        if shell == nil || tab == nil {
+            _pendingPermId = 0U
+            _pendingPickerId = 0U
+            return false
+        }
+        var changed = false
+        if _pendingPermId != 0U {
+            var pRes BasaltPermissionResult = default
+            let st = shell.PollPermissionRequest(_pendingPermId, out pRes, false)
+            if st != SipServiceProtocol.RpcOk {
+                _pendingPermId = 0U
+                tab.PushLiteral("Access request unavailable")
+                changed = true
+            } else if !pRes.IsPending {
+                _pendingPermId = 0U
+                tab.PushLiteral(
+                    if pRes.IsAllowed {
+                        "Access allowed"
+                    } else if pRes.IsDenied {
+                        "Access denied"
+                    } else {
+                        "Access request cancelled"
+                    }
+                )
+                changed = true
+            }
+        }
+        if _pendingPickerId != 0U {
+            var pkRes BasaltFilePickerResult = default
+            let st = shell.PollFilePicker(_pendingPickerId, _clipBuf, 0, _clipBuf.Length, out pkRes, false)
+            if st != SipServiceProtocol.RpcOk {
+                _pendingPickerId = 0U
+                tab.PushLiteral("File picker unavailable")
+                changed = true
+            } else if !pkRes.IsPending {
+                _pendingPickerId = 0U
+                if pkRes.IsSelected && pkRes.SelectedPathLength > 0 {
+                    var msgLen int32 = 0
+                    BasaltDesktopFormat.AppendLiteral(_fmt, ref msgLen, _fmt.Length, "Selected: ")
+                    BasaltDesktopFormat.AppendSlice(
+                        _fmt,
+                        ref msgLen,
+                        _fmt.Length,
+                        _clipBuf,
+                        0,
+                        pkRes.SelectedPathLength
+                    )
+                    tab.PushSlice(_fmt, 0, msgLen)
+                } else {
+                    tab.PushLiteral("File picker cancelled")
+                }
+                changed = true
+            }
+        }
+        return changed
     }
 
     /// Computes how many scrollback rows fit inside <paramref name="winH"/> at <paramref name="s"/>.

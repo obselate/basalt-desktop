@@ -57,6 +57,8 @@ public class FilesApp {
             desktop.Dispose()
             return 3
         }
+        var shell BasaltShellClient? = nil
+        let _ = BasaltShellClient.Connect(dir, out shell)
         var geom BasaltDesktopGeometry = default
         let _ = desktop.QueryDesktopGeometry(out geom)
         _theme = BasaltDesktopTheme.FromId(geom.ActiveTheme)
@@ -88,6 +90,9 @@ public class FilesApp {
         ) != SipServiceProtocol.RpcOk ||
             optWin == nil {
             desktop.Dispose()
+            if shell != nil {
+                shell.Dispose()
+            }
             return 4
         }
         let win BasaltWindow = optWin
@@ -135,7 +140,7 @@ public class FilesApp {
                         dirty = true
                     }
                 } else if ev.Kind == VulkanCapsuleProtocol.CompEventKeyDown {
-                    if HandleKey(app.AppFs, ev.KeyCode, ev.UnicodeChar) {
+                    if HandleKey(app.AppFs, shell, ev.KeyCode, ev.KeyModifiers, ev.UnicodeChar) {
                         dirty = true
                     }
                 } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerDown {
@@ -153,16 +158,52 @@ public class FilesApp {
         }
 
         win.Dispose()
+        if shell != nil {
+            shell.Dispose()
+        }
         desktop.Dispose()
         return 0
     }
 
-    /// Processes a keyboard press for navigation, file operations, or inline filename entry.
+    /// Processes a keyboard press for navigation, file operations, clipboard copy, or inline filename entry.
     /// @param fs Optional scoped filesystem facade.
+    /// @param shell Optional connected `UI.SHELL` client.
     /// @param keyCode Key code or ASCII value.
+    /// @param mods Keyboard modifier bitmask.
     /// @param unicodeChar Printable ASCII character or 0.
     /// @returns True when the surface needs repaint.
-    private func HandleKey(fs BasaltFs?, keyCode uint32, unicodeChar uint32) bool {
+    private func HandleKey(
+        fs BasaltFs?,
+        shell BasaltShellClient?,
+        keyCode uint32,
+        mods uint32,
+        unicodeChar uint32
+    ) bool {
+        let isCtrl = (mods & InputNetworkProtocol.ModCtrl) != 0U
+        if isCtrl && (keyCode == 99U || keyCode == 67U) && _promptMode == PromptNone {
+            if shell != nil && _model.Selected >= 0 && _model.Selected < _model.EntryCount {
+                var pLen int32 = 0
+                BasaltDesktopFormat.AppendSlice(_fmt, ref pLen, _fmt.Length, _model.PathBuf, 0, _model.PathLen)
+                if pLen > 1 && pLen < _fmt.Length {
+                    _fmt[pLen] = 47U
+                    pLen = pLen + 1
+                }
+                BasaltDesktopFormat.AppendSlice(
+                    _fmt,
+                    ref pLen,
+                    _fmt.Length,
+                    _model.EntryNames,
+                    _model.Selected * FilesModel.NameStride,
+                    _model.EntryNameLens[_model.Selected]
+                )
+                var seq uint32 = 0U
+                if shell.SetClipboardText(_fmt, 0, pLen, out seq) == SipServiceProtocol.RpcOk {
+                    _model.SetStatus("Copied path")
+                    return true
+                }
+            }
+            return false
+        }
         if _promptMode != PromptNone {
             if keyCode == 0x1BU {
                 _promptMode = PromptNone

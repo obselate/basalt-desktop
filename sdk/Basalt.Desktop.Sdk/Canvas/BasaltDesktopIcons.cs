@@ -110,7 +110,10 @@ namespace Basalt.Desktop.Sdk
         Grid = 24U,
 
         /// <summary>List view lines and bullets glyph.</summary>
-        List = 25U
+        List = 25U,
+
+        /// <summary>Security shield with checkmark glyph for trusted prompts and scope indicators.</summary>
+        Shield = 26U
     }
 
     /// <summary>Zero-allocation integer fixed-point renderer for the Basalt three-column mark, color app icons, and 24x24 line glyphs.</summary>
@@ -760,6 +763,18 @@ namespace Basalt.Desktop.Sdk
                     BasaltDesktopCanvas.FillCircleCore(s, ox + V24(4, sz), oy + V24(6, sz), V24T(12, sz), 0, col, 0U);
                     BasaltDesktopCanvas.FillCircleCore(s, ox + V24(4, sz), oy + V24(12, sz), V24T(12, sz), 0, col, 0U);
                     BasaltDesktopCanvas.FillCircleCore(s, ox + V24(4, sz), oy + V24(18, sz), V24T(12, sz), 0, col, 0U);
+                    break;
+                case BasaltGlyphKind.Shield:
+                    Ln(s, ox, oy, sz, 12, 2, 3, 6, st, col);
+                    Ln(s, ox, oy, sz, 3, 6, 3, 12, st, col);
+                    Ln(s, ox, oy, sz, 3, 12, 6, 17, st, col);
+                    Ln(s, ox, oy, sz, 6, 17, 12, 22, st, col);
+                    Ln(s, ox, oy, sz, 12, 22, 18, 17, st, col);
+                    Ln(s, ox, oy, sz, 18, 17, 21, 12, st, col);
+                    Ln(s, ox, oy, sz, 21, 12, 21, 6, st, col);
+                    Ln(s, ox, oy, sz, 21, 6, 12, 2, st, col);
+                    Ln(s, ox, oy, sz, 8, 12, 11, 15, st, col);
+                    Ln(s, ox, oy, sz, 11, 15, 16, 9, st, col);
                     break;
             }
         }

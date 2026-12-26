@@ -27,6 +27,7 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyVectorPrimitivesAndIcons();
                 VerifyThemeSyncModels();
                 VerifyWallpaperRenderer();
+                VerifyTrack4Contracts();
                 Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
                 return 0;
             }
@@ -526,9 +527,9 @@ namespace Basalt.Desktop.Sdk.Tests
                 appChecksums[k] = hash;
             }
 
-            ulong[] glyphChecksums = new ulong[26];
+            ulong[] glyphChecksums = new ulong[27];
             uint[] glyphBuf = new uint[24 * 24];
-            for (uint g = 0U; g < 26U; g++)
+            for (uint g = 0U; g < 27U; g++)
             {
                 Array.Clear(glyphBuf, 0, glyphBuf.Length);
                 BasaltDesktopIcons.DrawGlyph(glyphBuf, 24U, 24U, 0, 0, 24U, (BasaltGlyphKind)g, 0xFFF1F3F5U);
@@ -604,6 +605,71 @@ namespace Basalt.Desktop.Sdk.Tests
                 }
                 hashes[t] = hash;
             }
+        }
+
+        /// <summary>Verifies Track 4 clipboard, trusted permission prompt, and file picker protocol constants, length packing, models, shield glyph, and privilege isolation.</summary>
+        private static void VerifyTrack4Contracts()
+        {
+            Assert(VulkanCapsuleProtocol.ShellOpClipboardSet == 10U && VulkanCapsuleProtocol.ShellOpClipboardGet == 11U, "Clipboard opcode mismatch");
+            Assert(VulkanCapsuleProtocol.ShellOpRequestPermission == 12U && VulkanCapsuleProtocol.ShellOpPollPermission == 13U, "Permission opcode mismatch");
+            Assert(VulkanCapsuleProtocol.ShellOpOpenFilePicker == 14U && VulkanCapsuleProtocol.ShellOpPollFilePicker == 15U, "File picker opcode mismatch");
+
+            ulong permPacked = BasaltDesktopWire.PackPermissionPayloadLengths(12U, 24U, 64U);
+            BasaltDesktopWire.UnpackPermissionPayloadLengths(permPacked, out uint appLen, out uint pkgLen, out uint tgtLen);
+            Assert(appLen == 12U && pkgLen == 24U && tgtLen == 64U, "Permission length pack round-trip mismatch");
+
+            ulong pickPacked = BasaltDesktopWire.PackPickerPayloadLengths(19U, 31U);
+            BasaltDesktopWire.UnpackPickerPayloadLengths(pickPacked, out uint titleLen, out uint startLen);
+            Assert(titleLen == 19U && startLen == 31U, "File picker length pack round-trip mismatch");
+
+            var permPending = BasaltPermissionResult.FromRpcReply(new RpcReply(0, 7UL, VulkanCapsuleProtocol.PromptStatePending, 0UL, 0UL));
+            var permAllow = BasaltPermissionResult.FromRpcReply(new RpcReply(0, 7UL, VulkanCapsuleProtocol.PromptStateAllowed, 0UL, 0UL));
+            var permDeny = BasaltPermissionResult.FromRpcReply(new RpcReply(0, 7UL, VulkanCapsuleProtocol.PromptStateDenied, 0UL, 0UL));
+            Assert(permPending.PromptId == 7U && permPending.IsPending && !permPending.IsAllowed, "Permission pending decode mismatch");
+            Assert(permAllow.IsAllowed && !permAllow.IsDenied && permDeny.IsDenied && !permDeny.IsCancelled, "Permission allow/deny decode mismatch");
+
+            var pickRes = new BasaltFilePickerResult(3U, VulkanCapsuleProtocol.PromptStateAllowed, 14);
+            Assert(pickRes.PickerId == 3U && pickRes.IsSelected && !pickRes.IsPending && pickRes.SelectedPathLength == 14, "File picker result mismatch");
+
+            Type shellType = typeof(BasaltShellClient);
+            Type desktopType = typeof(BasaltDesktopSession);
+            string[] shellMethods =
+            [
+                "SetClipboardText",
+                "ClearClipboard",
+                "GetClipboardText",
+                "BeginPermissionRequest",
+                "PollPermissionRequest",
+                "BeginFilePicker",
+                "PollFilePicker"
+            ];
+            MethodInfo[] shellMethodsList = shellType.GetMethods(BindingFlags.Public | BindingFlags.Instance);
+            foreach (string name in shellMethods)
+            {
+                bool found = false;
+                for (int i = 0; i < shellMethodsList.Length; i++)
+                {
+                    if (shellMethodsList[i].Name == name)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                Assert(found, $"BasaltShellClient missing {name}");
+                Assert(desktopType.GetMethod(name) == null, $"BasaltDesktopSession must not expose {name}");
+            }
+
+            uint[] shieldBuf = new uint[24 * 24];
+            BasaltDesktopIcons.DrawGlyph(shieldBuf, 24U, 24U, 0, 0, 24U, BasaltGlyphKind.Shield, 0xFFD97736U);
+            int shieldLit = 0;
+            for (int i = 0; i < shieldBuf.Length; i++)
+            {
+                if (shieldBuf[i] != 0U)
+                {
+                    shieldLit++;
+                }
+            }
+            Assert(shieldLit > 40 && shieldBuf[0] == 0U, $"Shield glyph pixel coverage unexpected ({shieldLit})");
         }
 
         /// <summary>Asserts a Boolean invariant and throws on failure.</summary>

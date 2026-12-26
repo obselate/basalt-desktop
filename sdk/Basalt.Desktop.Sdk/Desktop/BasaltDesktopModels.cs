@@ -855,6 +855,43 @@ namespace Basalt.Desktop.Sdk
         public static uint CenterCoord(uint containerSpan, uint itemSpan)
             => containerSpan > itemSpan ? (containerSpan - itemSpan) / 2U : 0U;
 
+        /// <summary>Packs app name, package ID, and target path UTF-8 byte lengths (each clamped to 255) for `ShellOpRequestPermission`.</summary>
+        /// <param name="appNameLen">Byte length of the app display name.</param>
+        /// <param name="packageIdLen">Byte length of the package identifier.</param>
+        /// <param name="targetPathLen">Byte length of the target resource path.</param>
+        /// <returns>Packed 64-bit length word.</returns>
+        public static ulong PackPermissionPayloadLengths(uint appNameLen, uint packageIdLen, uint targetPathLen)
+            => (ulong)(appNameLen & 0xFFU) | ((ulong)(packageIdLen & 0xFFU) << 8) | ((ulong)(targetPathLen & 0xFFU) << 16);
+
+        /// <summary>Unpacks app name, package ID, and target path UTF-8 byte lengths from a `ShellOpRequestPermission` length word.</summary>
+        /// <param name="packed">Packed 64-bit length word.</param>
+        /// <param name="appNameLen">Receives the app display name byte length.</param>
+        /// <param name="packageIdLen">Receives the package identifier byte length.</param>
+        /// <param name="targetPathLen">Receives the target resource path byte length.</param>
+        public static void UnpackPermissionPayloadLengths(ulong packed, out uint appNameLen, out uint packageIdLen, out uint targetPathLen)
+        {
+            appNameLen = (uint)(packed & 0xFFUL);
+            packageIdLen = (uint)((packed >> 8) & 0xFFUL);
+            targetPathLen = (uint)((packed >> 16) & 0xFFUL);
+        }
+
+        /// <summary>Packs dialog title and initial directory path UTF-8 byte lengths (each clamped to 255) for `ShellOpOpenFilePicker`.</summary>
+        /// <param name="titleLen">Byte length of the picker title.</param>
+        /// <param name="startPathLen">Byte length of the initial directory path.</param>
+        /// <returns>Packed 64-bit length word.</returns>
+        public static ulong PackPickerPayloadLengths(uint titleLen, uint startPathLen)
+            => (ulong)(titleLen & 0xFFU) | ((ulong)(startPathLen & 0xFFU) << 8);
+
+        /// <summary>Unpacks dialog title and initial directory path UTF-8 byte lengths from a `ShellOpOpenFilePicker` length word.</summary>
+        /// <param name="packed">Packed 64-bit length word.</param>
+        /// <param name="titleLen">Receives the picker title byte length.</param>
+        /// <param name="startPathLen">Receives the initial directory path byte length.</param>
+        public static void UnpackPickerPayloadLengths(ulong packed, out uint titleLen, out uint startPathLen)
+        {
+            titleLen = (uint)(packed & 0xFFUL);
+            startPathLen = (uint)((packed >> 8) & 0xFFUL);
+        }
+
         /// <summary>Returns the Inline compositor title-bar height in pixels for <paramref name="uiScale"/>.</summary>
         /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
         /// <returns>Title-bar height in pixels (`26` at 1x, `52` at 2x).</returns>
@@ -1237,5 +1274,75 @@ namespace Basalt.Desktop.Sdk
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res2),
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res3) != 0U,
                 VulkanCapsuleProtocol.UnpackLowU32(reply.Res3));
+    }
+
+    /// <summary>Outcome of a trusted permission prompt polled via `ShellOpPollPermission`.</summary>
+    public readonly struct BasaltPermissionResult
+    {
+        /// <summary>Shell-assigned one-based permission prompt identifier.</summary>
+        public readonly uint PromptId;
+
+        /// <summary>Current prompt state (`VulkanCapsuleProtocol.PromptState*`).</summary>
+        public readonly uint State;
+
+        /// <summary>Initializes a new permission prompt result.</summary>
+        /// <param name="promptId">One-based prompt identifier.</param>
+        /// <param name="state">Prompt state constant.</param>
+        public BasaltPermissionResult(uint promptId, uint state)
+        {
+            PromptId = promptId;
+            State = state;
+        }
+
+        /// <summary>Gets a value indicating whether the user has not yet answered the prompt.</summary>
+        public bool IsPending => State == VulkanCapsuleProtocol.PromptStatePending;
+
+        /// <summary>Gets a value indicating whether the user explicitly allowed the request.</summary>
+        public bool IsAllowed => State == VulkanCapsuleProtocol.PromptStateAllowed;
+
+        /// <summary>Gets a value indicating whether the user explicitly denied the request.</summary>
+        public bool IsDenied => State == VulkanCapsuleProtocol.PromptStateDenied;
+
+        /// <summary>Gets a value indicating whether the prompt was cancelled.</summary>
+        public bool IsCancelled => State == VulkanCapsuleProtocol.PromptStateCancelled;
+
+        /// <summary>Unpacks a <see cref="BasaltPermissionResult"/> from a `ShellOpPollPermission` <see cref="RpcReply"/>.</summary>
+        /// <param name="reply">Reply returned by `ShellOpPollPermission`.</param>
+        /// <returns>Decoded permission prompt result.</returns>
+        public static BasaltPermissionResult FromRpcReply(RpcReply reply)
+            => new BasaltPermissionResult((uint)reply.Res0, (uint)reply.Res1);
+    }
+
+    /// <summary>Outcome of a shell-mediated file or folder picker polled via `ShellOpPollFilePicker`.</summary>
+    public readonly struct BasaltFilePickerResult
+    {
+        /// <summary>Shell-assigned one-based file picker identifier.</summary>
+        public readonly uint PickerId;
+
+        /// <summary>Current picker state (`VulkanCapsuleProtocol.PromptState*`).</summary>
+        public readonly uint State;
+
+        /// <summary>UTF-8 byte length of the selected path copied to the caller buffer, or 0 when pending or cancelled.</summary>
+        public readonly int SelectedPathLength;
+
+        /// <summary>Initializes a new file picker poll result.</summary>
+        /// <param name="pickerId">One-based picker identifier.</param>
+        /// <param name="state">Picker state constant.</param>
+        /// <param name="selectedPathLength">Copied UTF-8 byte length of the selected path.</param>
+        public BasaltFilePickerResult(uint pickerId, uint state, int selectedPathLength)
+        {
+            PickerId = pickerId;
+            State = state;
+            SelectedPathLength = selectedPathLength;
+        }
+
+        /// <summary>Gets a value indicating whether the picker dialog is still open.</summary>
+        public bool IsPending => State == VulkanCapsuleProtocol.PromptStatePending;
+
+        /// <summary>Gets a value indicating whether the user confirmed a file or folder selection.</summary>
+        public bool IsSelected => State == VulkanCapsuleProtocol.PromptStateAllowed;
+
+        /// <summary>Gets a value indicating whether the picker was cancelled or dismissed.</summary>
+        public bool IsCancelled => State == VulkanCapsuleProtocol.PromptStateCancelled;
     }
 }
