@@ -50,11 +50,27 @@ namespace Basalt.Desktop.Sdk
         }
 
         /// <summary>Computes the pixel width of <paramref name="text"/> drawn with <see cref="DrawTextAa(uint[], uint, uint, int, int, string, uint, uint)"/>.</summary>
-        /// <param name="text">ASCII text to measure.</param>
+        /// <param name="text">UTF-8 / Unicode text to measure.</param>
         /// <param name="scale">Integer scale factor (1 or 2).</param>
-        /// <returns>Pixel width, or 0 for null or empty text.</returns>
+        /// <returns>Proportional pixel advance width, or 0 for null or empty text.</returns>
         public static uint MeasureTextWidth(string text, uint scale = 1U)
-            => text == null ? 0U : MeasureTextWidth(text.Length, scale);
+            => BasaltUiFont.MeasureWidth(text, scale);
+
+        /// <summary>Computes the proportional pixel width of a UTF-8 byte array slice drawn with <see cref="DrawTextAa(uint[], uint, uint, int, int, byte[], int, int, uint, uint)"/>.</summary>
+        /// <param name="utf8">Source UTF-8 byte buffer.</param>
+        /// <param name="offset">Starting byte index inside <paramref name="utf8"/>.</param>
+        /// <param name="length">Valid byte count.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        /// <returns>Proportional pixel advance width.</returns>
+        public static uint MeasureTextWidth(byte[] utf8, int offset, int length, uint scale = 1U)
+            => BasaltUiFont.MeasureWidth(utf8, offset, length, scale);
+
+        /// <summary>Computes the proportional pixel width of a UTF-8 byte span drawn with <see cref="DrawTextAa(uint[], uint, uint, int, int, ReadOnlySpan{byte}, uint, uint)"/>.</summary>
+        /// <param name="utf8">Source UTF-8 byte span.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        /// <returns>Proportional pixel advance width.</returns>
+        public static uint MeasureTextWidth(ReadOnlySpan<byte> utf8, uint scale = 1U)
+            => BasaltUiFont.MeasureWidth(utf8, scale);
 
         /// <summary>Blends straight-alpha <paramref name="srcBgra"/> over <paramref name="dstBgra"/> using alpha-preserving integer Porter-Duff SrcOver math.</summary>
         /// <param name="dstBgra">Existing destination B8G8R8A8 pixel.</param>
@@ -450,6 +466,67 @@ namespace Basalt.Desktop.Sdk
                 return;
             }
             DrawTextSpanCore(surface, x, y, ascii, colorBgra, scale);
+            BasaltAbi.MemoryFence();
+        }
+
+        /// <summary>Draws anti-aliased fixed-width 5x7 ASCII text into a managed BGRA8888 pixel array.</summary>
+        /// <param name="pixels">Destination tightly packed BGRA8888 pixel array.</param>
+        /// <param name="surfaceWidth">Surface width in pixels.</param>
+        /// <param name="surfaceHeight">Surface height in pixels.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="text">ASCII text to render.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextMonoAa(
+            uint[] pixels,
+            uint surfaceWidth,
+            uint surfaceHeight,
+            int x,
+            int y,
+            string text,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!IsValidArraySurface(pixels, surfaceWidth, surfaceHeight) || text == null || text.Length == 0)
+            {
+                return;
+            }
+            fixed (uint* ptr = pixels)
+            {
+                DrawMonoTextStringCore(new PixelSurface(ptr, surfaceWidth, surfaceHeight, surfaceWidth), x, y, text, colorBgra, scale);
+            }
+        }
+
+        /// <summary>Draws anti-aliased fixed-width 5x7 ASCII text from a byte slice into an owned <see cref="BasaltWindow"/> surface.</summary>
+        /// <param name="window">Target window with an owned writable pixel buffer.</param>
+        /// <param name="x">Left pixel X coordinate for the first glyph.</param>
+        /// <param name="y">Top pixel Y coordinate for the glyph cell box.</param>
+        /// <param name="ascii">Source ASCII byte buffer.</param>
+        /// <param name="offset">Starting byte index inside <paramref name="ascii"/>.</param>
+        /// <param name="length">Valid byte count.</param>
+        /// <param name="colorBgra">32-bit B8G8R8A8 foreground text color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        public static void DrawTextMonoAa(
+            BasaltWindow window,
+            int x,
+            int y,
+            byte[] ascii,
+            int offset,
+            int length,
+            uint colorBgra,
+            uint scale = 1U)
+        {
+            if (!TryGetWindowSurface(window, out PixelSurface surface) || ascii == null || offset < 0 || length <= 0 || offset >= ascii.Length)
+            {
+                return;
+            }
+            int avail = ascii.Length - offset;
+            int count = length < avail ? length : avail;
+            fixed (byte* bPtr = &ascii[offset])
+            {
+                DrawMonoTextSpanCore(surface, x, y, new ReadOnlySpan<byte>(bPtr, count), colorBgra, scale);
+            }
             BasaltAbi.MemoryFence();
         }
 
@@ -974,14 +1051,122 @@ namespace Basalt.Desktop.Sdk
             }
         }
 
-        /// <summary>Draws anti-aliased ASCII text from a string into <paramref name="surface"/>.</summary>
+        /// <summary>Draws proportional anti-aliased UTF-16 text from a string into <paramref name="surface"/> via <see cref="BasaltUiFont"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Starting X coordinate.</param>
+        /// <param name="y">Cap-top Y coordinate.</param>
+        /// <param name="text">Source string.</param>
+        /// <param name="colorBgra">Foreground color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        private static void DrawTextStringCore(PixelSurface surface, int x, int y, string text, uint colorBgra, uint scale)
+        {
+            uint colorA = (colorBgra >> 24) & 0xFFU;
+            if (colorA == 0U)
+            {
+                return;
+            }
+            uint effScale = scale >= 2U ? 2U : 1U;
+            int capOff = effScale >= 2U ? BasaltUiFont.CapOffset2x : BasaltUiFont.CapOffset1x;
+            ReadOnlySpan<byte> pix = BasaltUiFont.GetPixelStream(effScale);
+            int cursorX = x;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch == '\0')
+                {
+                    break;
+                }
+                BasaltUiFont.GlyphMetrics m = BasaltUiFont.GetMetrics(BasaltUiFont.MapCodePoint(ch), effScale);
+                RasterizeUiGlyph(surface, pix, cursorX, y - capOff, m, colorBgra, colorA);
+                cursorX += (int)m.Advance;
+            }
+        }
+
+        /// <summary>Draws proportional anti-aliased UTF-8 text from a byte span into <paramref name="surface"/> via <see cref="BasaltUiFont"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="x">Starting X coordinate.</param>
+        /// <param name="y">Cap-top Y coordinate.</param>
+        /// <param name="utf8">Source UTF-8 bytes.</param>
+        /// <param name="colorBgra">Foreground color.</param>
+        /// <param name="scale">Integer scale factor (1 or 2).</param>
+        private static void DrawTextSpanCore(PixelSurface surface, int x, int y, ReadOnlySpan<byte> utf8, uint colorBgra, uint scale)
+        {
+            uint colorA = (colorBgra >> 24) & 0xFFU;
+            if (colorA == 0U)
+            {
+                return;
+            }
+            uint effScale = scale >= 2U ? 2U : 1U;
+            int capOff = effScale >= 2U ? BasaltUiFont.CapOffset2x : BasaltUiFont.CapOffset1x;
+            ReadOnlySpan<byte> pix = BasaltUiFont.GetPixelStream(effScale);
+            int cursorX = x;
+            int idx = 0;
+            while (idx < utf8.Length)
+            {
+                uint cp = BasaltUiFont.DecodeUtf8(utf8, ref idx);
+                if (cp == 0U)
+                {
+                    break;
+                }
+                BasaltUiFont.GlyphMetrics m = BasaltUiFont.GetMetrics(BasaltUiFont.MapCodePoint(cp), effScale);
+                RasterizeUiGlyph(surface, pix, cursorX, y - capOff, m, colorBgra, colorA);
+                cursorX += (int)m.Advance;
+            }
+        }
+
+        /// <summary>Rasterizes one cropped proportional 4-bit anti-aliased glyph from <paramref name="pix"/> into <paramref name="surface"/>.</summary>
+        /// <param name="surface">Target pixel surface.</param>
+        /// <param name="pix">Scale-matched uppercase hex-nibble pixel stream.</param>
+        /// <param name="cursorX">Cursor left X coordinate.</param>
+        /// <param name="cellTopY">Cell top Y coordinate.</param>
+        /// <param name="m">Decoded glyph metrics.</param>
+        /// <param name="colorBgra">Foreground text color.</param>
+        /// <param name="colorA">Foreground alpha channel (`0..255`).</param>
+        private static void RasterizeUiGlyph(
+            PixelSurface surface,
+            ReadOnlySpan<byte> pix,
+            int cursorX,
+            int cellTopY,
+            BasaltUiFont.GlyphMetrics m,
+            uint colorBgra,
+            uint colorA)
+        {
+            if (m.Width == 0U || m.Height == 0U)
+            {
+                return;
+            }
+            int gx = cursorX + m.BearingX;
+            int gy = cellTopY + m.BearingY;
+            int w = (int)m.Width;
+            int h = (int)m.Height;
+            int off = m.Offset;
+            for (int row = 0; row < h; row++)
+            {
+                int rowOff = off + (row * w);
+                for (int col = 0; col < w; col++)
+                {
+                    int idx = rowOff + col;
+                    if (idx < 0 || idx >= pix.Length)
+                    {
+                        return;
+                    }
+                    uint cov = (uint)BasaltUiFont.DecodeHex(pix[idx]) * 17U;
+                    if (cov > 0U)
+                    {
+                        BlendSurfacePixel(surface, gx + col, gy + row, colorBgra, ((cov * colorA) + 127U) / 255U);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Draws anti-aliased fixed-width 5x7 ASCII text from a string into <paramref name="surface"/>.</summary>
         /// <param name="surface">Target pixel surface.</param>
         /// <param name="x">Starting X coordinate.</param>
         /// <param name="y">Top Y coordinate.</param>
         /// <param name="text">Source string.</param>
         /// <param name="colorBgra">Foreground color.</param>
         /// <param name="scale">Integer scale factor (1 or 2).</param>
-        private static void DrawTextStringCore(PixelSurface surface, int x, int y, string text, uint colorBgra, uint scale)
+        private static void DrawMonoTextStringCore(PixelSurface surface, int x, int y, string text, uint colorBgra, uint scale)
         {
             uint colorA = (colorBgra >> 24) & 0xFFU;
             if (colorA == 0U)
@@ -1002,14 +1187,14 @@ namespace Basalt.Desktop.Sdk
             }
         }
 
-        /// <summary>Draws anti-aliased ASCII text from a byte span into <paramref name="surface"/>.</summary>
+        /// <summary>Draws anti-aliased fixed-width 5x7 ASCII text from a byte span into <paramref name="surface"/>.</summary>
         /// <param name="surface">Target pixel surface.</param>
         /// <param name="x">Starting X coordinate.</param>
         /// <param name="y">Top Y coordinate.</param>
         /// <param name="ascii">Source ASCII bytes.</param>
         /// <param name="colorBgra">Foreground color.</param>
         /// <param name="scale">Integer scale factor (1 or 2).</param>
-        private static void DrawTextSpanCore(PixelSurface surface, int x, int y, ReadOnlySpan<byte> ascii, uint colorBgra, uint scale)
+        private static void DrawMonoTextSpanCore(PixelSurface surface, int x, int y, ReadOnlySpan<byte> ascii, uint colorBgra, uint scale)
         {
             uint colorA = (colorBgra >> 24) & 0xFFU;
             if (colorA == 0U)

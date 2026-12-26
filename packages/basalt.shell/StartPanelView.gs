@@ -951,7 +951,12 @@ public class StartPanelView {
                     }
                 }
                 let fLen = _catalog.FolderNameLens[f]
-                let fLblW = BasaltDesktopCanvas.MeasureTextWidth(fLen, s)
+                let fLblW = BasaltDesktopCanvas.MeasureTextWidth(
+                    _catalog.FolderNames,
+                    f * ShellCatalogState.FolderNameStride,
+                    fLen,
+                    s
+                )
                 let fLblX = if cellW > fLblW {
                     cx + ((cellW - fLblW) / 2U)
                 } else {
@@ -1005,7 +1010,12 @@ public class StartPanelView {
                     iconKind
                 )
                 let lblLen = _catalog.AppLabelLens[i]
-                let lblW = BasaltDesktopCanvas.MeasureTextWidth(lblLen, s)
+                let lblW = BasaltDesktopCanvas.MeasureTextWidth(
+                    _catalog.AppLabels,
+                    i * ShellCatalogState.AppLabelStride,
+                    lblLen,
+                    s
+                )
                 let lblX = if cellW > lblW {
                     cx + ((cellW - lblW) / 2U)
                 } else {
@@ -1140,7 +1150,12 @@ public class StartPanelView {
                     _theme.TextMuted()
                 )
                 let lblLen = _catalog.AppLabelLens[i]
-                let lblW = BasaltDesktopCanvas.MeasureTextWidth(lblLen, s)
+                let lblW = BasaltDesktopCanvas.MeasureTextWidth(
+                    _catalog.AppLabels,
+                    i * ShellCatalogState.AppLabelStride,
+                    lblLen,
+                    s
+                )
                 let lblX = if cellW > lblW {
                     cx + ((cellW - lblW) / 2U)
                 } else {

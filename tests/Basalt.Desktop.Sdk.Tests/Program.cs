@@ -414,29 +414,44 @@ namespace Basalt.Desktop.Sdk.Tests
             }
 
             Assert(BasaltDesktopCanvas.MeasureTextWidth((string)null) == 0U && BasaltDesktopCanvas.MeasureTextWidth(string.Empty) == 0U, "Empty text width must be 0");
-            Assert(BasaltDesktopCanvas.MeasureTextWidth("A", scale: 1U) == 5U, "Single char width at 1x must be 5");
-            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 1U) == 11U, "Two chars width at 1x must be 11");
-            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 2U) == 22U, "Two chars width at 2x must be 22");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth(1, scale: 1U) == 5U, "Legacy char-count width at 1x must be 5");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth(2, scale: 1U) == 11U, "Legacy char-count width at 1x must be 11");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("i", scale: 1U) < BasaltDesktopCanvas.MeasureTextWidth("W", scale: 1U), "Proportional UI font must give 'i' narrower advance than 'W'");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("0", scale: 1U) == BasaltDesktopCanvas.MeasureTextWidth("1", scale: 1U), "UI font digits must use tabular uniform advance");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 2U) >= (BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 1U) * 2U) - 2U, "2x UI font advance must scale cleanly");
 
-            string sample = "+>a#%";
-            uint[] fromString = new uint[64 * 16];
-            uint[] fromArray = new uint[64 * 16];
-            uint[] fromSpan = new uint[64 * 16];
-            byte[] sampleBytes = Encoding.ASCII.GetBytes(sample);
-            BasaltDesktopCanvas.DrawTextAa(fromString, 64U, 16U, 2, 2, sample, 0xFFFFFFFFU, scale: 1U);
-            BasaltDesktopCanvas.DrawTextAa(fromArray, 64U, 16U, 2, 2, sampleBytes, 0, sampleBytes.Length, 0xFFFFFFFFU, scale: 1U);
-            BasaltDesktopCanvas.DrawTextAa(fromSpan, 64U, 16U, 2, 2, (ReadOnlySpan<byte>)sampleBytes, 0xFFFFFFFFU, scale: 1U);
+            for (uint g = 0U; g < BasaltUiFont.GlyphCount; g++)
+            {
+                if (g == 0U || g == 95U || g == 108U)
+                {
+                    continue;
+                }
+                BasaltUiFont.GlyphMetrics m1 = BasaltUiFont.GetMetrics((int)g, 1U);
+                BasaltUiFont.GlyphMetrics m2 = BasaltUiFont.GetMetrics((int)g, 2U);
+                Assert(m1.Width > 0U && m1.Height > 0U && m1.Advance > 0U, $"Missing 1x BasaltUiFont glyph {g}");
+                Assert(m2.Width > 0U && m2.Height > 0U && m2.Advance > 0U, $"Missing 2x BasaltUiFont glyph {g}");
+            }
+            Assert(BasaltUiFont.MapCodePoint(0x2014U) == 192 && BasaltUiFont.MapCodePoint(0x2192U) == 199 && BasaltUiFont.MapCodePoint(0x2713U) == 201, "UI symbol code point mapping mismatch");
+
+            string sample = "Café \u2014 Files \u2192 100%";
+            uint[] fromString = new uint[220 * 24];
+            uint[] fromArray = new uint[220 * 24];
+            uint[] fromSpan = new uint[220 * 24];
+            byte[] sampleBytes = Encoding.UTF8.GetBytes(sample);
+            BasaltDesktopCanvas.DrawTextAa(fromString, 220U, 24U, 4, 6, sample, 0xFFFFFFFFU, scale: 1U);
+            BasaltDesktopCanvas.DrawTextAa(fromArray, 220U, 24U, 4, 6, sampleBytes, 0, sampleBytes.Length, 0xFFFFFFFFU, scale: 1U);
+            BasaltDesktopCanvas.DrawTextAa(fromSpan, 220U, 24U, 4, 6, (ReadOnlySpan<byte>)sampleBytes, 0xFFFFFFFFU, scale: 1U);
 
             int nonZero = 0;
             for (int i = 0; i < fromString.Length; i++)
             {
-                Assert(fromString[i] == fromArray[i] && fromString[i] == fromSpan[i], $"DrawTextAa overload mismatch at pixel {i}");
+                Assert(fromString[i] == fromArray[i] && fromString[i] == fromSpan[i], $"DrawTextAa UTF-8 overload mismatch at pixel {i}");
                 if (fromString[i] != 0U)
                 {
                     nonZero++;
                 }
             }
-            Assert(nonZero > 30, $"Punctuation + lowercase DrawTextAa over transparent canvas emitted too few pixels ({nonZero})");
+            Assert(nonZero > 120, $"Proportional UTF-8 DrawTextAa emitted too few pixels ({nonZero})");
             Assert(fromString[0] == 0U, "Untouched transparent background pixel must stay alpha 0");
         }
 

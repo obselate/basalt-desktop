@@ -554,7 +554,7 @@ public class TerminalApp {
             _theme.AccentCopper,
             s
         )
-        let inputX = promptTextX + (uint32(pLen) * (6U * s))
+        let inputX = promptTextX + BasaltDesktopCanvas.MeasureTextWidth(_fmt, 0, pLen, s)
         if tab.InputLen > 0 {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
@@ -567,7 +567,7 @@ public class TerminalApp {
                 s
             )
         }
-        let cursorX = inputX + (uint32(tab.Cursor) * (6U * s))
+        let cursorX = inputX + BasaltDesktopCanvas.MeasureTextWidth(tab.Input, 0, tab.Cursor, s)
         if (cursorX + (2U * s)) < (pad + promptW) {
             win.FillRect(cursorX, promptY + (6U * s), 2U * s, 14U * s, _theme.AccentCopper)
         }

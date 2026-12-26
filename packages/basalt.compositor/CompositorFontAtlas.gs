@@ -4,45 +4,42 @@ import Basalt.Desktop.Sdk
 import Basalt.Sdk
 import Basalt.Sip.Common
 
-/// Pre-bakes a standalone anti-aliased R8_UNORM printable ASCII glyph atlas VMO for UI.COMP title-bar typography using <see cref="BitmapFont5x7"/> and <see cref="BasaltVaAllocator"/>.
+/// Pre-bakes a standalone anti-aliased R8_UNORM proportional UTF-8 glyph atlas VMO for UI.COMP title-bar typography using <see cref="BasaltUiFont"/> and <see cref="BasaltVaAllocator"/>.
 public shared class CompositorFontAtlas {
     /// Number of glyph columns packed horizontally in the R8_UNORM atlas (16 cells per row).
     public const AtlasCols uint32 = 16U
 
-    /// Number of glyph rows packed vertically in the R8_UNORM atlas (6 rows covering ASCII 0x20..0x7E).
-    public const AtlasRows uint32 = 6U
-
-    /// Base glyph cell width in pixels at 1x UI scale.
-    public const BaseCellW uint32 = 8U
-
-    /// Base glyph cell height in pixels at 1x UI scale.
-    public const BaseCellH uint32 = 12U
+    /// Number of glyph rows packed vertically in the R8_UNORM atlas (13 rows covering all 207 glyphs).
+    public const AtlasRows uint32 = 13U
 
     /// Base square pixel size of the baked Basalt three-column mark at 1x UI scale.
     public const BaseMarkSize uint32 = 16U
 
-    /// Active scaled glyph cell width in pixels.
-    public var CellWidth uint32 = 8U
+    /// Active integer HiDPI UI scale factor (`1` or `2`).
+    public var Scale uint32 = 1U
 
-    /// Active scaled glyph cell height in pixels.
-    public var CellHeight uint32 = 12U
+    /// Active scaled glyph cell width in pixels (`14` at 1x, `26` at 2x).
+    public var CellWidth uint32 = 14U
+
+    /// Active scaled glyph cell height in pixels (`16` at 1x, `30` at 2x).
+    public var CellHeight uint32 = 16U
 
     /// Active scaled square size of the baked Basalt three-column mark.
     public var MarkSize uint32 = 16U
 
     /// Atlas Y offset in pixels where the baked Basalt three-column mark begins.
-    public var MarkOffsetY uint32 = 72U
+    public var MarkOffsetY uint32 = 208U
 
     /// Total R8_UNORM atlas width in pixels.
-    public var AtlasWidth uint32 = 128U
+    public var AtlasWidth uint32 = 224U
 
     /// Total R8_UNORM atlas height in pixels.
-    public var AtlasHeight uint32 = 88U
+    public var AtlasHeight uint32 = 224U
 
     /// Page-aligned byte length of the allocated atlas VMO.
-    public var AtlasByteLength uint64 = 12288UL
+    public var AtlasByteLength uint64 = 53248UL
 
-    /// Allocates and bakes an anti-aliased R8_UNORM full printable ASCII glyph atlas VMO scaled by <paramref name="uiScale"/>.
+    /// Allocates and bakes an anti-aliased R8_UNORM proportional UTF-8 glyph atlas VMO scaled by <paramref name="uiScale"/>.
     /// @param uiScale Integer HiDPI UI scale factor (1 or 2).
     /// @param outAtlasVmo Receives the created root VMO handle on success, or 0 on failure.
     /// @returns True when the R8_UNORM glyph atlas was allocated and baked cleanly.
@@ -53,8 +50,17 @@ public shared class CompositorFontAtlas {
         } else {
             1U
         }
-        CellWidth = BaseCellW * scale
-        CellHeight = BaseCellH * scale
+        Scale = scale
+        CellWidth = if scale >= 2U {
+            BasaltUiFont.CellWidth2x
+        } else {
+            BasaltUiFont.CellWidth1x
+        }
+        CellHeight = if scale >= 2U {
+            BasaltUiFont.CellHeight2x
+        } else {
+            BasaltUiFont.CellHeight1x
+        }
         MarkSize = BaseMarkSize * scale
         MarkOffsetY = AtlasRows * CellHeight
         AtlasWidth = AtlasCols * CellWidth
@@ -80,13 +86,12 @@ public shared class CompositorFontAtlas {
 
         SipAbi.MemZero(mapped, AtlasByteLength)
 
-        var code uint32 = 0x20U
-        while code < 0x7FU {
-            let idx = code - 0x20U
+        var idx uint32 = 0U
+        while idx < BasaltUiFont.GlyphCount {
             let cellX = (idx & 15U) * CellWidth
             let cellY = (idx >> 4) * CellHeight
-            BakeGlyphAa(mapped, AtlasWidth, cellX, cellY, scale, code)
-            code = code + 1U
+            BakeUiGlyph(mapped, AtlasWidth, cellX, cellY, scale, int32(idx))
+            idx = idx + 1U
         }
         BakeBasaltMark(mapped, AtlasWidth, MarkOffsetY, MarkSize)
 
@@ -97,13 +102,13 @@ public shared class CompositorFontAtlas {
         return true
     }
 
-    /// Emits VkCmdBlitAlphaMask packets rendering up to 64 UTF-8 title bytes from <paramref name="titleBuf"/> into <paramref name="cmdBuf"/>.
+    /// Emits VkCmdBlitAlphaMask packets rendering up to 64 proportional UTF-8 title bytes from <paramref name="titleBuf"/> into <paramref name="cmdBuf"/>.
     /// @param cmdBuf Writable command buffer virtual base address.
     /// @param cursor Current command buffer byte cursor updated in place.
     /// @param cmdLimit Exclusive upper byte bound reserving room for VkCmdEndRendering.
     /// @param atlasImgId Registered GPU.VK R8_UNORM glyph atlas image identifier.
     /// @param startX Left pixel X coordinate for the first glyph.
-    /// @param startY Top pixel Y coordinate for the glyph baseline box.
+    /// @param startY Top pixel Y coordinate for the padded glyph cell.
     /// @param maxWidth Maximum pixel width available before truncating.
     /// @param titleBuf Flat UTF-8 title byte storage array.
     /// @param titleOff Starting byte offset inside <paramref name="titleBuf"/>.
@@ -122,7 +127,7 @@ public shared class CompositorFontAtlas {
         titleLen uint32,
         colorBgra uint32
     ) void {
-        if atlasImgId == 0U || maxWidth < CellWidth {
+        if atlasImgId == 0U || maxWidth == 0U {
             return
         }
         if titleLen == 0U {
@@ -135,29 +140,26 @@ public shared class CompositorFontAtlas {
         } else {
             titleLen
         }
+        let endOff = titleOff + int32(cappedLen)
+        var pos = titleOff
         var drawnW uint32 = 0U
-        var i uint32 = 0U
-        while i < cappedLen {
-            if (drawnW + CellWidth) > maxWidth || (cursor + 40UL) > cmdLimit {
+        while pos < endOff {
+            if (cursor + 40UL) > cmdLimit {
                 break
             }
-            let raw = uint32(titleBuf[titleOff + int32(i)])
-            i = i + 1U
-            if raw == 0U {
+            let cp = BasaltUiFont.DecodeUtf8(titleBuf, endOff, ref pos)
+            if cp == 0U {
                 break
             }
-            if raw >= 0x80U && raw <= 0xBFU {
-                continue
+            let gIdx = BasaltUiFont.MapCodePoint(cp)
+            let adv = BasaltUiFont.GetAdvance(gIdx, Scale)
+            if (drawnW + adv) > maxWidth {
+                break
             }
-            let glyphCode = if raw >= 0x20U && raw < 0x7FU {
-                raw
-            } else {
-                0x3FU
-            }
-            if glyphCode > 0x20U {
-                let idx = glyphCode - 0x20U
-                let srcX = (idx & 15U) * CellWidth
-                let srcY = (idx >> 4) * CellHeight
+            if cp != 0x20U && cp != 0xA0U {
+                let uIdx = uint32(gIdx)
+                let srcX = (uIdx & 15U) * CellWidth
+                let srcY = (uIdx >> 4) * CellHeight
                 cursor = VulkanCapsuleProtocol.WriteCmdBlitAlphaMask(
                     cmdBuf,
                     cursor,
@@ -171,7 +173,7 @@ public shared class CompositorFontAtlas {
                     CellHeight
                 )
             }
-            drawnW = drawnW + CellWidth
+            drawnW = drawnW + adv
         }
     }
 
@@ -198,13 +200,18 @@ public shared class CompositorFontAtlas {
         var drawnW uint32 = 0U
         var i uint32 = 0U
         while i < 6U {
-            if (drawnW + CellWidth) > maxWidth || (cursor + 40UL) > cmdLimit {
+            if (cursor + 40UL) > cmdLimit {
                 break
             }
             let raw = uint32((fallbackWord >> int32(i * 8U)) & 0xFFUL)
-            let idx = raw - 0x20U
-            let srcX = (idx & 15U) * CellWidth
-            let srcY = (idx >> 4) * CellHeight
+            let gIdx = BasaltUiFont.MapCodePoint(raw)
+            let adv = BasaltUiFont.GetAdvance(gIdx, Scale)
+            if (drawnW + adv) > maxWidth {
+                break
+            }
+            let uIdx = uint32(gIdx)
+            let srcX = (uIdx & 15U) * CellWidth
+            let srcY = (uIdx >> 4) * CellHeight
             cursor = VulkanCapsuleProtocol.WriteCmdBlitAlphaMask(
                 cmdBuf,
                 cursor,
@@ -217,7 +224,7 @@ public shared class CompositorFontAtlas {
                 CellWidth,
                 CellHeight
             )
-            drawnW = drawnW + CellWidth
+            drawnW = drawnW + adv
             i = i + 1U
         }
     }
@@ -277,89 +284,34 @@ public shared class CompositorFontAtlas {
         }
     }
 
-    /// Bakes one 5x7 vector-smoothed glyph into the R8_UNORM atlas using <see cref="BitmapFont5x7"/> with anti-aliased edge coverage.
+    /// Bakes one proportional anti-aliased glyph from <see cref="BasaltUiFont"/> into the R8_UNORM atlas VMO.
     /// @param atlasBase Writable atlas VMO base address.
     /// @param atlasStride Atlas row stride in bytes.
     /// @param cellX Target cell left X coordinate.
     /// @param cellY Target cell top Y coordinate.
-    /// @param scale Integer HiDPI UI scale factor (1 or 2).
-    /// @param code ASCII character code (0x20..0x7E).
-    private func BakeGlyphAa(
+    /// @param scale Integer HiDPI UI scale factor (`1` or `2`).
+    /// @param glyphIndex Zero-based <see cref="BasaltUiFont"/> glyph index (`0..206`).
+    private func BakeUiGlyph(
         atlasBase uint64,
         atlasStride uint32,
         cellX uint32,
         cellY uint32,
         scale uint32,
-        code uint32
+        glyphIndex int32
     ) void {
-        let bits = BitmapFont5x7.GetGlyphBits(code)
-        if bits == 0UL {
-            return
-        }
-        let offX = 1U * scale
-        let offY = 2U * scale
         let stride64 = uint64(atlasStride)
-
-        var row uint32 = 0U
-        while row < 7U {
-            var col uint32 = 0U
-            while col < 5U {
-                let on = BitmapFont5x7.SampleBit(bits, col, row)
-                let up = row > 0U && BitmapFont5x7.SampleBit(bits, col, row - 1U)
-                let dn = row < 6U && BitmapFont5x7.SampleBit(bits, col, row + 1U)
-                let lt = col > 0U && BitmapFont5x7.SampleBit(bits, col - 1U, row)
-                let rt = col < 4U && BitmapFont5x7.SampleBit(bits, col + 1U, row)
-
-                if scale == 1U {
-                    var cov uint32 = 0U
-                    if on {
-                        cov = 248U
-                    } else if (up && lt) || (up && rt) || (dn && lt) || (dn && rt) {
-                        cov = 96U
-                    }
-                    if cov > 0U {
-                        let px = cellX + offX + col
-                        let py = cellY + offY + row
-                        SipAbi.WriteU8(atlasBase + (uint64(py) * stride64) + uint64(px), uint8(cov))
-                    }
-                } else {
-                    var sy uint32 = 0U
-                    while sy < 2U {
-                        var sx uint32 = 0U
-                        while sx < 2U {
-                            var cov uint32 = 0U
-                            if on {
-                                cov = 255U
-                            } else {
-                                let nearV = if sy == 0U {
-                                    up
-                                } else {
-                                    dn
-                                }
-                                let nearH = if sx == 0U {
-                                    lt
-                                } else {
-                                    rt
-                                }
-                                if nearV && nearH {
-                                    cov = 152U
-                                } else if nearV || nearH {
-                                    cov = 42U
-                                }
-                            }
-                            if cov > 0U {
-                                let px = cellX + offX + (col * 2U) + sx
-                                let py = cellY + offY + (row * 2U) + sy
-                                SipAbi.WriteU8(atlasBase + (uint64(py) * stride64) + uint64(px), uint8(cov))
-                            }
-                            sx = sx + 1U
-                        }
-                        sy = sy + 1U
-                    }
+        var py uint32 = 0U
+        while py < CellHeight {
+            var px uint32 = 0U
+            while px < CellWidth {
+                let cov = BasaltUiFont.SampleCoverage(glyphIndex, scale, px, py)
+                if cov > 0U {
+                    let dstAddr = atlasBase + (uint64(cellY + py) * stride64) + uint64(cellX + px)
+                    SipAbi.WriteU8(dstAddr, uint8(cov))
                 }
-                col = col + 1U
+                px = px + 1U
             }
-            row = row + 1U
+            py = py + 1U
         }
     }
 }
