@@ -32,6 +32,9 @@ public class FilesApp {
     /// Reusable ASCII scratch buffer for row and header formatting.
     private var _fmt[]uint8 = [128]uint8{}
 
+    /// Active desktop semantic color palette synchronized with `UI.COMP`.
+    private var _theme BasaltDesktopTheme = BasaltDesktopTheme.FromId(0U)
+
     /// Initializes a new Basalt Files application controller.
     public init() {
         _model = FilesModel()
@@ -56,6 +59,7 @@ public class FilesApp {
         }
         var geom BasaltDesktopGeometry = default
         let _ = desktop.QueryDesktopGeometry(out geom)
+        _theme = BasaltDesktopTheme.FromId(geom.ActiveTheme)
         var scale = if geom.UiScale >= 2U {
             2U
         } else {
@@ -95,7 +99,10 @@ public class FilesApp {
                     running = false
                     break
                 }
-                if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
+                if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
+                    _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
+                    dirty = true
+                } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
                     if ev.UiScale >= 2U {
                         scale = 2U
                     } else if ev.UiScale == 1U {
@@ -286,10 +293,17 @@ public class FilesApp {
             headerH
         }
 
-        win.FillSolid(0xFF10151CU)
-        win.FillRect(0U, 0U, w, headerH, 0xFF171E28U)
-        win.FillRect(0U, headerH - s, w, s, 0xFF2B3442U)
-        BasaltDesktopIcons.DrawGlyph(win, int32(pad), int32(8U * s), 14U * s, BasaltGlyphKind.Storage, 0xFFD97736U)
+        win.FillSolid(_theme.WindowBg)
+        win.FillRect(0U, 0U, w, headerH, _theme.HeaderBg)
+        win.FillRect(0U, headerH - s, w, s, _theme.Border)
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(pad),
+            int32(8U * s),
+            14U * s,
+            BasaltGlyphKind.Storage,
+            _theme.AccentCopper
+        )
         BasaltDesktopCanvas.DrawTextAa(
             win,
             int32(pad + (19U * s)),
@@ -297,38 +311,45 @@ public class FilesApp {
             _model.PathBuf,
             0,
             _model.PathLen,
-            0xFFD97736U,
+            _theme.AccentCopper,
             s
         )
         if w > (244U * s) {
             let tbX = w - (232U * s)
-            BasaltDesktopIcons.DrawGlyph(win, int32(tbX), int32(8U * s), 13U * s, BasaltGlyphKind.Back, 0xFF98A3B3U)
-            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (16U * s)), int32(11U * s), "Up", 0xFF98A3B3U, s)
+            BasaltDesktopIcons.DrawGlyph(
+                win,
+                int32(tbX),
+                int32(8U * s),
+                13U * s,
+                BasaltGlyphKind.Back,
+                _theme.TextMuted
+            )
+            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (16U * s)), int32(11U * s), "Up", _theme.TextMuted, s)
             BasaltDesktopIcons.DrawGlyph(
                 win,
                 int32(tbX + (48U * s)),
                 int32(8U * s),
                 13U * s,
                 BasaltGlyphKind.Plus,
-                0xFF98A3B3U
+                _theme.TextMuted
             )
-            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (64U * s)), int32(11U * s), "File", 0xFF98A3B3U, s)
+            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (64U * s)), int32(11U * s), "File", _theme.TextMuted, s)
             BasaltDesktopIcons.DrawGlyph(
                 win,
                 int32(tbX + (120U * s)),
                 int32(8U * s),
                 13U * s,
                 BasaltGlyphKind.Folder,
-                0xFFD97736U
+                _theme.AccentCopper
             )
-            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (136U * s)), int32(11U * s), "Dir", 0xFF98A3B3U, s)
+            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (136U * s)), int32(11U * s), "Dir", _theme.TextMuted, s)
             BasaltDesktopIcons.DrawGlyph(
                 win,
                 int32(tbX + (198U * s)),
                 int32(8U * s),
                 13U * s,
                 BasaltGlyphKind.Refresh,
-                0xFF98A3B3U
+                _theme.TextMuted
             )
         }
 
@@ -342,7 +363,7 @@ public class FilesApp {
             } else {
                 0U
             },
-            0xFF2B3442U
+            _theme.Border
         )
 
         let listTop = headerH + (8U * s)
@@ -369,7 +390,7 @@ public class FilesApp {
                 } else {
                     10U * s
                 }
-                win.FillRect(pad - (4U * s), ry, selW, 20U * s, 0xFF253041U)
+                win.FillRect(pad - (4U * s), ry, selW, 20U * s, _theme.SelectedBg)
             }
             let isDir = _model.EntryKinds[r] == 1U
             BasaltDesktopIcons.DrawGlyph(
@@ -383,9 +404,9 @@ public class FilesApp {
                     BasaltGlyphKind.File
                 },
                 if isDir {
-                    0xFFD97736U
+                    _theme.AccentCopper
                 } else {
-                    0xFF98A3B3U
+                    _theme.TextMuted
                 }
             )
             var len int32 = 0
@@ -405,9 +426,9 @@ public class FilesApp {
                 0,
                 len,
                 if isDir {
-                    0xFFD97736U
+                    _theme.AccentCopper
                 } else {
-                    0xFFE2E8F0U
+                    _theme.TextPrimary
                 },
                 s
             )
@@ -420,14 +441,14 @@ public class FilesApp {
                 int32(pad),
                 int32(listTop + (4U * s)),
                 "(empty - press N or M)",
-                0xFF64748BU,
+                _theme.TextMuted,
                 s
             )
         }
 
         RenderPreviewPane(win, splitX + (10U * s), listTop, bodyBot, s)
 
-        win.FillRect(0U, bodyBot, w, s, 0xFF2B3442U)
+        win.FillRect(0U, bodyBot, w, s, _theme.Border)
         win.FillRect(
             0U,
             bodyBot + s,
@@ -437,7 +458,7 @@ public class FilesApp {
             } else {
                 0U
             },
-            0xFF141A23U
+            _theme.HeaderBg
         )
         if _promptMode != PromptNone {
             var pLen int32 = 0
@@ -453,7 +474,16 @@ public class FilesApp {
             )
             BasaltDesktopFormat.AppendSlice(_fmt, ref pLen, _fmt.Length, _promptBuf, 0, _promptLen)
             BasaltDesktopFormat.AppendChar(_fmt, ref pLen, _fmt.Length, 95U)
-            BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(bodyBot + (6U * s)), _fmt, 0, pLen, 0xFFD97736U, s)
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(pad),
+                int32(bodyBot + (6U * s)),
+                _fmt,
+                0,
+                pLen,
+                _theme.AccentCopper,
+                s
+            )
         } else {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
@@ -462,7 +492,7 @@ public class FilesApp {
                 _model.StatusBuf,
                 0,
                 _model.StatusLen,
-                0xFF98A3B3U,
+                _theme.TextMuted,
                 s
             )
         }
@@ -490,7 +520,7 @@ public class FilesApp {
             sel * FilesModel.NameStride,
             _model.EntryNameLens[sel]
         )
-        BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(topY), _fmt, 0, hdrLen, 0xFFD97736U, s)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(topY), _fmt, 0, hdrLen, _theme.AccentCopper, s)
 
         var metaLen int32 = 0
         if _model.EntryKinds[sel] == 1U {
@@ -499,16 +529,39 @@ public class FilesApp {
             BasaltDesktopFormat.AppendU64(_fmt, ref metaLen, _fmt.Length, _model.EntrySizes[sel])
             BasaltDesktopFormat.AppendLiteral(_fmt, ref metaLen, _fmt.Length, " bytes  [D] Delete")
         }
-        BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(topY + (18U * s)), _fmt, 0, metaLen, 0xFF8C97A8U, s)
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(leftX),
+            int32(topY + (18U * s)),
+            _fmt,
+            0,
+            metaLen,
+            _theme.TextMuted,
+            s
+        )
         if _model.EntryKinds[sel] != 2U {
             return
         }
         if _model.PreviewLen == 0 {
-            BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(topY + (40U * s)), "(empty file)", 0xFF64748BU, s)
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(leftX),
+                int32(topY + (40U * s)),
+                "(empty file)",
+                _theme.TextMuted,
+                s
+            )
             return
         }
         if _model.PreviewIsBinary {
-            BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(topY + (40U * s)), "(binary file)", 0xFF64748BU, s)
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(leftX),
+                int32(topY + (40U * s)),
+                "(binary file)",
+                _theme.TextMuted,
+                s
+            )
             return
         }
         let availPx = if win.Width > (leftX + (8U * s)) {
@@ -546,7 +599,7 @@ public class FilesApp {
                 lineLen = lineLen + 1
             }
             if lineLen > 0 {
-                BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(py), _fmt, 0, lineLen, 0xFFCBD5E1U, s)
+                BasaltDesktopCanvas.DrawTextAa(win, int32(leftX), int32(py), _fmt, 0, lineLen, _theme.TextPrimary, s)
             }
             py = py + lineH
         }

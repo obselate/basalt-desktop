@@ -56,6 +56,9 @@ public class SystemMonitorApp {
     /// Reusable 64-byte ASCII title/ID staging buffer.
     private var _tmp[]uint8 = [64]uint8{}
 
+    /// Active desktop semantic color palette synchronized with `UI.COMP`.
+    private var _theme BasaltDesktopTheme = BasaltDesktopTheme.FromId(0U)
+
     /// Initializes a new System Monitor controller.
     public init() { }
 
@@ -81,6 +84,7 @@ public class SystemMonitorApp {
 
         var geom BasaltDesktopGeometry = default
         let _ = desktop.QueryDesktopGeometry(out geom)
+        _theme = BasaltDesktopTheme.FromId(geom.ActiveTheme)
         var scale = if geom.UiScale >= 2U {
             2U
         } else {
@@ -147,7 +151,10 @@ public class SystemMonitorApp {
                     running = false
                     break
                 }
-                if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
+                if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
+                    _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
+                    dirty = true
+                } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
                     if ev.UiScale >= 2U {
                         scale = 2U
                     } else if ev.UiScale == 1U {
@@ -322,25 +329,25 @@ public class SystemMonitorApp {
     private func Render(win BasaltWindow, s uint32) void {
         let w = win.Width
         let pad = 12U * s
-        win.FillSolid(0xFF10151CU)
+        win.FillSolid(_theme.WindowBg)
 
         let tabH = 28U * s
-        win.FillRect(0U, 0U, w, tabH, 0xFF171E28U)
-        win.FillRect(0U, tabH - s, w, s, 0xFF2B3442U)
+        win.FillRect(0U, 0U, w, tabH, _theme.HeaderBg)
+        win.FillRect(0U, tabH - s, w, s, _theme.Border)
         let svcCol = if _tab == 0 {
-            0xFFD97736U
+            _theme.AccentCopper
         } else {
-            0xFF98A3B3U
+            _theme.TextMuted
         }
         let pkgCol = if _tab == 1 {
-            0xFFD97736U
+            _theme.AccentCopper
         } else {
-            0xFF98A3B3U
+            _theme.TextMuted
         }
         let winCol = if _tab == 2 {
-            0xFFD97736U
+            _theme.AccentCopper
         } else {
-            0xFF98A3B3U
+            _theme.TextMuted
         }
         BasaltDesktopIcons.DrawGlyph(win, int32(pad), int32(7U * s), 14U * s, BasaltGlyphKind.Sliders, svcCol)
         BasaltDesktopCanvas.DrawTextAa(win, int32(pad + (18U * s)), int32(10U * s), "Services", svcCol, s)
@@ -355,7 +362,7 @@ public class SystemMonitorApp {
                 int32(7U * s),
                 14U * s,
                 BasaltGlyphKind.Refresh,
-                0xFF98A3B3U
+                _theme.TextMuted
             )
         }
 
@@ -382,8 +389,8 @@ public class SystemMonitorApp {
         BasaltDesktopFormat.AppendU64(_row, ref sLen, _row.Length, _pacing.PartialDamageFrames)
         BasaltDesktopFormat.AppendLiteral(_row, ref sLen, _row.Length, "  Win:")
         BasaltDesktopFormat.AppendU32(_row, ref sLen, _row.Length, _stats.ActiveWindows)
-        BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(stripY), _row, 0, sLen, 0xFF98A3B3U, s)
-        win.FillRect(0U, stripY + (16U * s), w, s, 0xFF1F2734U)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(stripY), _row, 0, sLen, _theme.TextMuted, s)
+        win.FillRect(0U, stripY + (16U * s), w, s, _theme.Divider)
 
         let rowH = 19U * s
         let startY = stripY + (22U * s)
@@ -393,7 +400,7 @@ public class SystemMonitorApp {
                 int32(pad),
                 int32(startY),
                 "Waiting for UI.SHELL telemetry...",
-                0xFF98A3B3U,
+                _theme.TextMuted,
                 s
             )
             let _ = win.Present(VulkanCapsuleProtocol.PresentFlagMirrorGop | VulkanCapsuleProtocol.PresentFlagSkipHash)
@@ -435,9 +442,9 @@ public class SystemMonitorApp {
                     0,
                     len,
                     if _svcs[r].IsHealthy {
-                        0xFFE2E8F0U
+                        _theme.TextPrimary
                     } else {
-                        0xFFEF4444U
+                        _theme.StatusAlert
                     },
                     s
                 )
@@ -477,7 +484,7 @@ public class SystemMonitorApp {
                 }
                 BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "] ")
                 BasaltDesktopFormat.AppendCapabilities(_row, ref len, _row.Length, _pkgs[r].Capabilities)
-                BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(ry), _row, 0, len, 0xFFE2E8F0U, s)
+                BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(ry), _row, 0, len, _theme.TextPrimary, s)
                 r = r + 1
                 drawn = drawn + 1
             }
@@ -523,9 +530,9 @@ public class SystemMonitorApp {
                     0,
                     len,
                     if info.IsFocused {
-                        0xFFD97736U
+                        _theme.AccentCopper
                     } else {
-                        0xFFE2E8F0U
+                        _theme.TextPrimary
                     },
                     s
                 )

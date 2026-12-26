@@ -1466,6 +1466,21 @@ public shared class CompositorScene {
         if !CompositorTheme.SetTheme(themeId) {
             return SipServiceProtocol.RpcErrInvalid
         }
+        var w int32 = 0
+        while w < WindowCapacity {
+            if _winActive[w] != 0U {
+                CompositorEventHub.Enqueue(
+                    _winOwner[w],
+                    _winId[w],
+                    VulkanCapsuleProtocol.CompEventThemeChanged,
+                    themeId,
+                    0U,
+                    0U,
+                    0U
+                )
+            }
+            w = w + 1
+        }
         MarkFullScreenDirty()
         return SipServiceProtocol.RpcOk
     }

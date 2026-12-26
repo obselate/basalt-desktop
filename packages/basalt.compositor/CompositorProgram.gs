@@ -274,7 +274,7 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
             }
         } else if op == VulkanCapsuleProtocol.CompOpQueryDesktopGeometry {
             r0 = (uint64(CompositorScene.ActiveHeight) << 32) | uint64(CompositorScene.ActiveWidth)
-            r1 = uint64(CompositorScene.UiScale)
+            r1 = (uint64(CompositorTheme.ActiveTheme) << 32) | uint64(CompositorScene.UiScale)
             r2 = (uint64(CompositorScene.CursorY) << 32) | uint64(CompositorScene.CursorX)
             r3 = uint64(CompositorScene.FocusedWindowId)
         } else if op == VulkanCapsuleProtocol.CompOpKeyInput {

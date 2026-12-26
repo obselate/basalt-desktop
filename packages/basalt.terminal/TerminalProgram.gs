@@ -32,6 +32,9 @@ public class TerminalApp {
     /// Reusable 96-byte ASCII scratch buffer for tab labels and prompt display.
     private var _fmt[]uint8 = [96]uint8{}
 
+    /// Active desktop semantic color palette synchronized with `UI.COMP`.
+    private var _theme BasaltDesktopTheme = BasaltDesktopTheme.FromId(0U)
+
     /// Initializes a new multi-tab terminal application controller.
     public init() {
         _engine = TerminalCommandEngine()
@@ -59,6 +62,7 @@ public class TerminalApp {
 
         var geom BasaltDesktopGeometry = default
         let _ = desktop.QueryDesktopGeometry(out geom)
+        _theme = BasaltDesktopTheme.FromId(geom.ActiveTheme)
         var scale = if geom.UiScale >= 2U {
             2U
         } else {
@@ -104,7 +108,10 @@ public class TerminalApp {
                     running = false
                     break
                 }
-                if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
+                if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
+                    _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
+                    dirty = true
+                } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
                     if ev.UiScale >= 2U {
                         scale = 2U
                     } else if ev.UiScale == 1U {
@@ -382,11 +389,11 @@ public class TerminalApp {
         let w = win.Width
         let h = win.Height
         let pad = 10U * s
-        win.FillSolid(0xFF10151CU)
+        win.FillSolid(_theme.TerminalBg)
 
         let tabH = 26U * s
-        win.FillRect(0U, 0U, w, tabH, 0xFF171E28U)
-        win.FillRect(0U, tabH - s, w, s, 0xFF2B3442U)
+        win.FillRect(0U, 0U, w, tabH, _theme.HeaderBg)
+        win.FillRect(0U, tabH - s, w, s, _theme.Border)
         BasaltDesktopIcons.DrawAppIcon(win, int32(8U * s), int32(6U * s), 14U * s, BasaltAppIconKind.Terminal)
         let tabsStartX = 28U * s
         let slotW = 58U * s
@@ -400,7 +407,7 @@ public class TerminalApp {
             BasaltDesktopFormat.AppendLiteral(_fmt, ref tLen, _fmt.Length, "Tab ")
             BasaltDesktopFormat.AppendU32(_fmt, ref tLen, _fmt.Length, uint32(t + 1))
             if t == _activeTab {
-                win.FillRect(tx - (2U * s), tabH - (3U * s), slotW - (6U * s), 2U * s, 0xFFD97736U)
+                win.FillRect(tx - (2U * s), tabH - (3U * s), slotW - (6U * s), 2U * s, _theme.AccentCopper)
             }
             BasaltDesktopCanvas.DrawTextAa(
                 win,
@@ -410,9 +417,9 @@ public class TerminalApp {
                 0,
                 tLen,
                 if t == _activeTab {
-                    0xFFD97736U
+                    _theme.AccentCopper
                 } else {
-                    0xFF8B95A5U
+                    _theme.TerminalMuted
                 },
                 s
             )
@@ -427,7 +434,7 @@ public class TerminalApp {
                     int32(7U * s),
                     12U * s,
                     BasaltGlyphKind.Plus,
-                    0xFF98A3B3U
+                    _theme.TextMuted
                 )
             }
         }
@@ -462,7 +469,7 @@ public class TerminalApp {
                 tab.Lines,
                 slot * TerminalTab.LineStride,
                 tab.LineLens[slot],
-                0xFFE2E8F0U,
+                _theme.TerminalText,
                 s
             )
             idx = idx + 1
@@ -482,8 +489,8 @@ public class TerminalApp {
             promptH,
             4U * s,
             s,
-            0xFF171E28U,
-            0xFFD97736U
+            _theme.CardBg,
+            _theme.AccentCopper
         )
 
         var pLen int32 = 0
@@ -497,7 +504,7 @@ public class TerminalApp {
             _fmt,
             0,
             pLen,
-            0xFFD97736U,
+            _theme.AccentCopper,
             s
         )
         let inputX = promptTextX + (uint32(pLen) * (6U * s))
@@ -509,13 +516,13 @@ public class TerminalApp {
                 tab.Input,
                 0,
                 tab.InputLen,
-                0xFFF8FAFCU,
+                _theme.TerminalText,
                 s
             )
         }
         let cursorX = inputX + (uint32(tab.Cursor) * (6U * s))
         if (cursorX + (2U * s)) < (pad + promptW) {
-            win.FillRect(cursorX, promptY + (6U * s), 2U * s, 14U * s, 0xFFD97736U)
+            win.FillRect(cursorX, promptY + (6U * s), 2U * s, 14U * s, _theme.AccentCopper)
         }
 
         let _ = win.Present(VulkanCapsuleProtocol.PresentFlagMirrorGop | VulkanCapsuleProtocol.PresentFlagSkipHash)

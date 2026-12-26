@@ -115,6 +115,9 @@ namespace Basalt.Desktop.Sdk
         /// <summary>One-based identifier of the currently focused window, or 0 when unfocused.</summary>
         public readonly uint FocusedWindowId;
 
+        /// <summary>Active desktop chrome theme preset identifier (`VulkanCapsuleProtocol.CompTheme*`).</summary>
+        public readonly uint ActiveTheme;
+
         /// <summary>Initializes a new desktop geometry snapshot.</summary>
         /// <param name="width">Desktop width in pixels.</param>
         /// <param name="height">Desktop height in pixels.</param>
@@ -122,13 +125,15 @@ namespace Basalt.Desktop.Sdk
         /// <param name="cursorX">Cursor X coordinate.</param>
         /// <param name="cursorY">Cursor Y coordinate.</param>
         /// <param name="focusedWindowId">Focused window identifier, or 0.</param>
+        /// <param name="activeTheme">Active desktop theme preset identifier (`0..2`).</param>
         public BasaltDesktopGeometry(
             uint width,
             uint height,
             uint uiScale,
             uint cursorX,
             uint cursorY,
-            uint focusedWindowId)
+            uint focusedWindowId,
+            uint activeTheme = 0U)
         {
             Width = width;
             Height = height;
@@ -136,19 +141,25 @@ namespace Basalt.Desktop.Sdk
             CursorX = cursorX;
             CursorY = cursorY;
             FocusedWindowId = focusedWindowId;
+            ActiveTheme = activeTheme;
         }
 
         /// <summary>Unpacks a <see cref="BasaltDesktopGeometry"/> value from a `CompOpQueryDesktopGeometry` <see cref="RpcReply"/>.</summary>
         /// <param name="reply">Reply returned by `CompOpQueryDesktopGeometry`.</param>
         /// <returns>Decoded desktop geometry snapshot.</returns>
         public static BasaltDesktopGeometry FromRpcReply(RpcReply reply)
-            => new BasaltDesktopGeometry(
+        {
+            uint scale = VulkanCapsuleProtocol.UnpackLowU32(reply.Res1);
+            uint theme = VulkanCapsuleProtocol.UnpackHighU32(reply.Res1);
+            return new BasaltDesktopGeometry(
                 VulkanCapsuleProtocol.UnpackLowU32(reply.Res0),
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res0),
-                reply.Res1 >= 1UL ? (uint)reply.Res1 : 1U,
+                scale >= 1U ? scale : 1U,
                 VulkanCapsuleProtocol.UnpackLowU32(reply.Res2),
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res2),
-                (uint)reply.Res3);
+                (uint)reply.Res3,
+                theme);
+        }
     }
 
     /// <summary>Input or window lifecycle event delivered by `UI.COMP` via the SPSC event ring or `CompOpPollEvent`.</summary>
@@ -242,6 +253,9 @@ namespace Basalt.Desktop.Sdk
 
         /// <summary>Gets the liveness ping correlation nonce on `CompEventPing`.</summary>
         public uint PingNonce => Param0;
+
+        /// <summary>Gets the active desktop theme preset identifier on `CompEventThemeChanged`.</summary>
+        public uint ThemeId => Param0;
 
         /// <summary>Unpacks a <see cref="BasaltWindowEvent"/> from a `CompOpPollEvent` <see cref="RpcReply"/>.</summary>
         /// <param name="reply">Reply returned by `CompOpPollEvent`.</param>

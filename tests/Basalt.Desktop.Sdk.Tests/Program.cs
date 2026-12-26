@@ -25,6 +25,7 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyCanvasAlphaBlendingAndShapes();
                 VerifyCompleteAsciiFontAndText();
                 VerifyVectorPrimitivesAndIcons();
+                VerifyThemeSyncModels();
                 Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
                 return 0;
             }
@@ -524,6 +525,29 @@ namespace Basalt.Desktop.Sdk.Tests
                 glyphChecksums[g] = hash;
             }
             Assert(glyphChecksums[(int)BasaltGlyphKind.Bell] != glyphChecksums[(int)BasaltGlyphKind.Power], "Distinct glyphs must differ");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDesktopTheme"/> presets, out-of-range fallback, light/dark contrast, geometry unpacking, and theme event accessors.</summary>
+        private static void VerifyThemeSyncModels()
+        {
+            BasaltDesktopTheme slate = BasaltDesktopTheme.FromId(VulkanCapsuleProtocol.CompThemeSlateDark);
+            BasaltDesktopTheme indigo = BasaltDesktopTheme.FromId(VulkanCapsuleProtocol.CompThemeMidnightIndigo);
+            BasaltDesktopTheme light = BasaltDesktopTheme.FromId(VulkanCapsuleProtocol.CompThemeGraphiteLight);
+            BasaltDesktopTheme fallback = BasaltDesktopTheme.FromId(99U);
+
+            Assert(fallback.ThemeId == VulkanCapsuleProtocol.CompThemeSlateDark && fallback.WindowBg == slate.WindowBg, "Out-of-range theme must fall back to Slate Dark");
+            Assert(!slate.IsLight && !indigo.IsLight && light.IsLight, "IsLight preset flags mismatch");
+            Assert(slate.WindowBg != indigo.WindowBg && slate.WindowBg != light.WindowBg && indigo.WindowBg != light.WindowBg, "Theme window backgrounds must differ");
+            Assert((slate.TextPrimary & 0x00FFFFFFU) > (slate.WindowBg & 0x00FFFFFFU), "Dark theme text must be brighter than background");
+            Assert((light.TextPrimary & 0x00FFFFFFU) < (light.WindowBg & 0x00FFFFFFU), "Light theme text must be darker than background");
+            Assert(light.TerminalText != light.TerminalBg && slate.TerminalText != slate.TerminalBg, "Terminal colors must contrast");
+
+            ulong res1 = VulkanCapsuleProtocol.PackU32Pair(2U, VulkanCapsuleProtocol.CompThemeGraphiteLight);
+            var geom = BasaltDesktopGeometry.FromRpcReply(new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(1920U, 1080U), res1, 0UL, 5UL));
+            Assert(geom.UiScale == 2U && geom.ActiveTheme == VulkanCapsuleProtocol.CompThemeGraphiteLight, "Geometry UiScale/ActiveTheme unpack mismatch");
+
+            var themeEv = new BasaltWindowEvent(5U, VulkanCapsuleProtocol.CompEventThemeChanged, VulkanCapsuleProtocol.CompThemeMidnightIndigo, 0U, 0U, 0U, 999UL);
+            Assert(themeEv.HasEvent && themeEv.ThemeId == VulkanCapsuleProtocol.CompThemeMidnightIndigo, "ThemeChanged event accessor mismatch");
         }
 
         /// <summary>Asserts a Boolean invariant and throws on failure.</summary>

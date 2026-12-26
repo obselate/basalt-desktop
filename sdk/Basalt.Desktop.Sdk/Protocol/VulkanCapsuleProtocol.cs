@@ -488,6 +488,9 @@ namespace Basalt.Desktop.Sdk
         /// <summary>Compositor event kind requesting a liveness pong echo from a window owner (Param0 = nonce).</summary>
         public const uint CompEventPing = 17U;
 
+        /// <summary>Compositor event kind notifying a window owner of an active theme preset change (Param0 = themeId).</summary>
+        public const uint CompEventThemeChanged = 18U;
+
         /// <summary>Shell action toggling the Start panel over Open Edge.</summary>
         public const uint ShellActionToggleStart = 1U;
 
