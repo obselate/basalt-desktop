@@ -384,7 +384,7 @@ public class ShellSessionController {
                 _startPanel.Close()
                 _openEdge.IsStartOpen = false
                 Catalog.RefreshWindows(control, _activeWs)
-                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
+                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale, FocusedWinId)
             }
             return SipServiceProtocol.RpcOk
         }
@@ -724,7 +724,7 @@ public class ShellSessionController {
                 }
                 if openWs {
                     Catalog.RefreshWindows(control, _activeWs)
-                    let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
+                    let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale, FocusedWinId)
                 }
                 needEdgeRedraw = true
                 return
@@ -762,7 +762,7 @@ public class ShellSessionController {
                 return
             }
             let wsWin BasaltWindow? = _workspaces.WorkspaceWindow
-            if wsWin != nil && _workspaces.HandleKey(control, ev.KeyCode) {
+            if wsWin != nil && _workspaces.HandleKey(control, ev.KeyCode, ev.UnicodeChar) {
                 needEdgeRedraw = true
                 return
             }
@@ -837,7 +837,7 @@ public class ShellSessionController {
                 _startPanel.Close()
                 _openEdge.IsStartOpen = false
                 Catalog.RefreshWindows(control, _activeWs)
-                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
+                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale, FocusedWinId)
             }
         } else if action == VulkanCapsuleProtocol.ShellActionWorkspaceChanged {
             _activeWs = param1

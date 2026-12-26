@@ -278,6 +278,9 @@ namespace Basalt.Desktop.Sdk.Tests
             Assert(BasaltDesktopWire.ComputeAppGroupTag("") == 0UL, "Empty ComputeAppGroupTag must be 0");
 
             BasaltDesktopWire.PackTitleAscii("Code", out ulong w0, out ulong w1);
+            byte[] wsSlice = Encoding.ASCII.GetBytes("xxCode!");
+            BasaltDesktopWire.PackTitleAscii(wsSlice, 2, 4, out ulong sw0, out ulong sw1);
+            Assert(sw0 == w0 && sw1 == w1, "PackTitleAscii byte[] overload mismatch");
             var ws = BasaltWorkspaceInfo.FromRpcReply(
                 new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(5U, 3U), VulkanCapsuleProtocol.PackU32Pair(12U, 1U), w0, w1),
                 out uint wsTotal);

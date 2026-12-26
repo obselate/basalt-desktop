@@ -677,6 +677,41 @@ namespace Basalt.Desktop.Sdk
             }
         }
 
+        /// <summary>Packs up to 16 printable ASCII bytes from a slice into two little-endian 64-bit inline wire words without allocating.</summary>
+        /// <param name="ascii">Source ASCII byte array.</param>
+        /// <param name="offset">Starting byte offset inside <paramref name="ascii"/>.</param>
+        /// <param name="length">Valid byte count.</param>
+        /// <param name="title0">Receives bytes 0..7 packed little-endian.</param>
+        /// <param name="title1">Receives bytes 8..15 packed little-endian.</param>
+        public static void PackTitleAscii(byte[] ascii, int offset, int length, out ulong title0, out ulong title1)
+        {
+            title0 = 0UL;
+            title1 = 0UL;
+            if (ascii == null || offset < 0 || length <= 0 || offset >= ascii.Length)
+            {
+                return;
+            }
+            int avail = ascii.Length - offset;
+            int limit = length < avail ? length : avail;
+            if (limit > 16)
+            {
+                limit = 16;
+            }
+            for (int i = 0; i < limit; i++)
+            {
+                byte ch = ascii[offset + i];
+                ulong b = (ch >= 32 && ch <= 126) ? (ulong)ch : (ulong)(byte)'?';
+                if (i < 8)
+                {
+                    title0 |= b << (i * 8);
+                }
+                else
+                {
+                    title1 |= b << ((i - 8) * 8);
+                }
+            }
+        }
+
         /// <summary>Encodes <paramref name="title"/> into valid UTF-8 bytes inside <paramref name="destination"/> (up to <see cref="BasaltWindowInfo.MaxTitleBytes"/>), stripping NUL and control characters without splitting multi-byte sequences.</summary>
         /// <param name="title">Optional UTF-8 title string.</param>
         /// <param name="destination">Target byte span.</param>
