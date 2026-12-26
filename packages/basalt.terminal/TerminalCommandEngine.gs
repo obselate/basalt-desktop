@@ -27,6 +27,9 @@ public class TerminalCommandEngine {
     /// Reusable window snapshot buffer for `windows`.
     private var _wins[]BasaltWindowInfo = [64]BasaltWindowInfo{}
 
+    /// Reusable clipboard and picker path scratch buffer.
+    private var _clipBuf[]uint8 = [256]uint8{}
+
     /// Initializes a new terminal command engine.
     public init() { }
 
@@ -35,12 +38,18 @@ public class TerminalCommandEngine {
     /// @param app Attached `KindApp` runtime context.
     /// @param desktop Connected `UI.COMP` desktop session.
     /// @param shell Optional connected `UI.SHELL` client.
+    /// @param winId Active terminal window identifier.
+    /// @param pendingPermId Receives a pending trusted prompt identifier when `perm` runs.
+    /// @param pendingPickerId Receives a pending file picker identifier when `pick` runs.
     /// @param running Set false when the user executes `exit`.
     public func Execute(
         tab TerminalTab,
         app BasaltApp,
         desktop BasaltDesktopSession,
         shell BasaltShellClient?,
+        winId uint32,
+        ref pendingPermId uint32,
+        ref pendingPickerId uint32,
         ref running bool
     ) void {
         let len = tab.InputLen
@@ -85,7 +94,7 @@ public class TerminalCommandEngine {
                 "FS:  pwd  ls  cd <dir|..|/>  cat <f>  write <f> <txt>  mkdir <d>  rm <f>  rmdir <d>  stat <p>  sync"
             )
             tab.PushLiteral(
-                "SYS: help  clear  echo <txt>  uname  clock  display  services  pkgs  windows  history  exit"
+                "SYS: help  clear  echo  uname  clock  display  services  pkgs  windows  clip  pick  perm  history  exit"
             )
         } else if MatchCmd(tab.Input, start, cmdLen, "exit") {
             running = false
@@ -127,6 +136,12 @@ public class TerminalCommandEngine {
             RunPackages(tab, shell)
         } else if MatchCmd(tab.Input, start, cmdLen, "windows") {
             RunWindows(tab, shell)
+        } else if MatchCmd(tab.Input, start, cmdLen, "clip") {
+            RunClip(tab, shell, argStart, argLen)
+        } else if MatchCmd(tab.Input, start, cmdLen, "pick") {
+            RunPick(tab, shell, winId, ref pendingPickerId)
+        } else if MatchCmd(tab.Input, start, cmdLen, "perm") {
+            RunPerm(tab, shell, winId, ref pendingPermId)
         } else if MatchCmd(tab.Input, start, cmdLen, "history") {
             RunHistory(tab)
         } else {
@@ -631,6 +646,94 @@ public class TerminalCommandEngine {
             tab.PushSlice(_out, 0, len)
             i = i + 1
         }
+    }
+
+    /// Reads or writes the shared `UI.SHELL` desktop clipboard (`clip [text]`).
+    /// @param tab Active terminal tab.
+    /// @param shell Optional connected `UI.SHELL` client.
+    /// @param argStart Start offset of optional text argument.
+    /// @param argLen Length of optional text argument.
+    private func RunClip(tab TerminalTab, shell BasaltShellClient?, argStart int32, argLen int32) void {
+        if shell == nil {
+            tab.PushLiteral("ERR: UI.SHELL not connected")
+            return
+        }
+        if argLen > 0 {
+            var seq uint32 = 0U
+            let st = shell.SetClipboardText(tab.Input, argStart, argLen, out seq)
+            if st != SipServiceProtocol.RpcOk {
+                PushRpcError(tab, "clip set failed", st)
+                return
+            }
+            tab.PushLiteral("Copied to clipboard")
+            return
+        }
+        var got int32 = 0
+        var seq uint32 = 0U
+        let st = shell.GetClipboardText(_clipBuf, 0, _clipBuf.Length, out got, out seq, 0U)
+        if st != SipServiceProtocol.RpcOk {
+            PushRpcError(tab, "clip get failed", st)
+            return
+        }
+        if got <= 0 {
+            tab.PushLiteral("(clipboard empty)")
+            return
+        }
+        tab.PushSlice(_clipBuf, 0, got)
+    }
+
+    /// Opens the shell-mediated file picker (`pick`) and stores the pending picker ID for async polling.
+    /// @param tab Active terminal tab.
+    /// @param shell Optional connected `UI.SHELL` client.
+    /// @param winId Active terminal window identifier.
+    /// @param pendingPickerId Updated with the assigned picker identifier on success.
+    private func RunPick(tab TerminalTab, shell BasaltShellClient?, winId uint32, ref pendingPickerId uint32) void {
+        if shell == nil {
+            tab.PushLiteral("ERR: UI.SHELL not connected")
+            return
+        }
+        var id uint32 = 0U
+        let st = shell.BeginFilePicker(
+            VulkanCapsuleProtocol.FilePickerModeOpenFile,
+            winId,
+            "Open file in Terminal",
+            "/data",
+            out id
+        )
+        if st != SipServiceProtocol.RpcOk {
+            PushRpcError(tab, "pick failed", st)
+            return
+        }
+        pendingPickerId = id
+        tab.PushLiteral("File picker opened...")
+    }
+
+    /// Opens the topmost trusted permission prompt (`perm`) and stores the pending prompt ID for async polling.
+    /// @param tab Active terminal tab.
+    /// @param shell Optional connected `UI.SHELL` client.
+    /// @param winId Active terminal window identifier.
+    /// @param pendingPermId Updated with the assigned prompt identifier on success.
+    private func RunPerm(tab TerminalTab, shell BasaltShellClient?, winId uint32, ref pendingPermId uint32) void {
+        if shell == nil {
+            tab.PushLiteral("ERR: UI.SHELL not connected")
+            return
+        }
+        var id uint32 = 0U
+        let st = shell.BeginPermissionRequest(
+            VulkanCapsuleProtocol.PermissionKindReadFolder,
+            winId,
+            BasaltAppIconKind.Terminal,
+            "Terminal",
+            "basalt.terminal",
+            "/data",
+            out id
+        )
+        if st != SipServiceProtocol.RpcOk {
+            PushRpcError(tab, "perm failed", st)
+            return
+        }
+        pendingPermId = id
+        tab.PushLiteral("Access request opened...")
     }
 
     /// Prints the per-tab command history list.

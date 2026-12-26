@@ -71,6 +71,9 @@ public class SettingsApp {
     /// Reusable 64-byte ASCII package ID buffer.
     private var _tmpId[]uint8 = [64]uint8{}
 
+    /// Active desktop semantic color palette synchronized with `UI.COMP`.
+    private var _theme BasaltDesktopTheme = BasaltDesktopTheme.FromId(0U)
+
     /// Initializes a new Settings controller.
     public init() { }
 
@@ -95,6 +98,11 @@ public class SettingsApp {
         let _ = BasaltShellClient.Connect(dir, out shell)
 
         RefreshState(dir, desktop, ref shell)
+        var geom BasaltDesktopGeometry = default
+        if desktop.QueryDesktopGeometry(out geom) == SipServiceProtocol.RpcOk {
+            _activeTheme = geom.ActiveTheme
+        }
+        _theme = BasaltDesktopTheme.FromId(_activeTheme)
         var scale = if _dispScale >= 2U {
             2U
         } else {
@@ -136,7 +144,11 @@ public class SettingsApp {
                     running = false
                     break
                 }
-                if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
+                if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
+                    _activeTheme = ev.ThemeId
+                    _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
+                    dirty = true
+                } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
                     if ev.UiScale >= 2U {
                         scale = 2U
                     } else if ev.UiScale == 1U {
@@ -213,6 +225,7 @@ public class SettingsApp {
         }
         if pSt == SipServiceProtocol.RpcOk {
             _activeTheme = prefs.ActiveTheme
+            _theme = BasaltDesktopTheme.FromId(prefs.ActiveTheme)
             _brightness = prefs.Brightness
             _notifSec = prefs.NotificationSeconds
             _doNotDisturb = prefs.DoNotDisturb
@@ -463,6 +476,7 @@ public class SettingsApp {
             return
         }
         _activeTheme = themeId
+        _theme = BasaltDesktopTheme.FromId(themeId)
         SetStatus("Theme saved")
     }
 
@@ -532,17 +546,29 @@ public class SettingsApp {
         } else {
             h
         }
-        win.FillSolid(0xFF10151CU)
+        win.FillSolid(_theme.WindowBg)
 
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(9U * s),
+            14U * s,
+            BasaltGlyphKind.SettingsGear,
+            if _focusSection == 0 {
+                _theme.AccentCopper
+            } else {
+                _theme.TextMuted
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(12U * s),
             "Appearance (Theme)",
             if _focusSection == 0 {
-                0xFFD97736U
+                _theme.AccentCopper
             } else {
-                0xFF98A3B3U
+                _theme.TextMuted
             },
             s
         )
@@ -562,23 +588,35 @@ public class SettingsApp {
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Hz  Scale ")
         BasaltDesktopFormat.AppendU32(_row, ref len, _row.Length, _dispScale)
         BasaltDesktopFormat.AppendChar(_row, ref len, _row.Length, 120U)
-        BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(72U * s), _row, 0, len, 0xFFE2E8F0U, s)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(72U * s), _row, 0, len, _theme.TextPrimary, s)
 
         len = 0
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Brightness: ")
         BasaltDesktopFormat.AppendU32(_row, ref len, _row.Length, _brightness)
         BasaltDesktopFormat.AppendChar(_row, ref len, _row.Length, 37U)
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(91U * s),
+            14U * s,
+            BasaltGlyphKind.Brightness,
+            if _focusSection == 1 {
+                _theme.AccentCopper
+            } else {
+                _theme.TextMuted
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(94U * s),
             _row,
             0,
             len,
             if _focusSection == 1 {
-                0xFFD97736U
+                _theme.AccentCopper
             } else {
-                0xFFE2E8F0U
+                _theme.TextPrimary
             },
             s
         )
@@ -587,31 +625,55 @@ public class SettingsApp {
         } else {
             100U * s
         }
-        win.FillRect(pad, 110U * s, barW, 8U * s, 0xFF1B2330U)
-        win.FillRect(pad, 110U * s, (barW * _brightness) / 100U, 8U * s, 0xFFD97736U)
+        win.FillRect(pad, 110U * s, barW, 8U * s, _theme.CardBg)
+        win.FillRect(pad, 110U * s, (barW * _brightness) / 100U, 8U * s, _theme.AccentCopper)
 
         len = 0
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Toast Duration: ")
         BasaltDesktopFormat.AppendU32(_row, ref len, _row.Length, _notifSec)
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "s  (click / Left-Right)")
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(129U * s),
+            14U * s,
+            BasaltGlyphKind.Bell,
+            if _focusSection == 2 {
+                _theme.AccentCopper
+            } else {
+                _theme.TextMuted
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(132U * s),
             _row,
             0,
             len,
             if _focusSection == 2 {
-                0xFFD97736U
+                _theme.AccentCopper
             } else {
-                0xFFE2E8F0U
+                _theme.TextPrimary
             },
             s
         )
 
-        BasaltDesktopCanvas.DrawTextAa(
+        BasaltDesktopIcons.DrawGlyph(
             win,
             int32(pad),
+            int32(155U * s),
+            14U * s,
+            BasaltGlyphKind.Moon,
+            if _doNotDisturb || _focusSection == 3 {
+                _theme.AccentCopper
+            } else {
+                _theme.TextMuted
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(
+            win,
+            int32(pad + (20U * s)),
             int32(158U * s),
             if _doNotDisturb {
                 "Do Not Disturb: ON  (click / Space)"
@@ -619,24 +681,28 @@ public class SettingsApp {
                 "Do Not Disturb: OFF (click / Space)"
             },
             if _focusSection == 3 {
-                0xFFD97736U
+                _theme.AccentCopper
             } else {
-                0xFFE2E8F0U
+                _theme.TextPrimary
             },
             s
         )
 
         len = 0
         BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Network: ")
+        var netGlyph = BasaltGlyphKind.Offline
         if _wifiInstalled && _wifiState == 6U {
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Wi-Fi Connected")
+            netGlyph = BasaltGlyphKind.Wifi
         } else if _netNicKind != InputNetworkProtocol.NicKindNone && _netIpv4 != 0U {
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Ethernet ")
             BasaltDesktopFormat.AppendIpv4(_row, ref len, _row.Length, _netIpv4)
+            netGlyph = BasaltGlyphKind.Wired
         } else {
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, "Offline")
         }
-        BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(182U * s), _row, 0, len, 0xFF98A3B3U, s)
+        BasaltDesktopIcons.DrawGlyph(win, int32(pad), int32(179U * s), 14U * s, netGlyph, _theme.TextMuted)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(pad + (20U * s)), int32(182U * s), _row, 0, len, _theme.TextMuted, s)
 
         BasaltDesktopCanvas.DrawTextAa(
             win,
@@ -644,9 +710,9 @@ public class SettingsApp {
             int32(208U * s),
             "Installed Package Capabilities",
             if _focusSection == 4 {
-                0xFFD97736U
+                _theme.AccentCopper
             } else {
-                0xFF98A3B3U
+                _theme.TextMuted
             },
             s
         )
@@ -663,12 +729,12 @@ public class SettingsApp {
             BasaltDesktopFormat.AppendSlice(_row, ref len, _row.Length, _tmpId, 0, idLen)
             BasaltDesktopFormat.AppendLiteral(_row, ref len, _row.Length, ": ")
             BasaltDesktopFormat.AppendCapabilities(_row, ref len, _row.Length, _pkgs[r].Capabilities)
-            BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(ry), _row, 0, len, 0xFFCBD5E1U, s)
+            BasaltDesktopCanvas.DrawTextAa(win, int32(pad), int32(ry), _row, 0, len, _theme.TextPrimary, s)
             r = r + 1
             drawn = drawn + 1
         }
 
-        win.FillRect(0U, bodyBot, w, s, 0xFF2B3442U)
+        win.FillRect(0U, bodyBot, w, s, _theme.Border)
         win.FillRect(
             0U,
             bodyBot + s,
@@ -678,7 +744,7 @@ public class SettingsApp {
             } else {
                 0U
             },
-            0xFF141A23U
+            _theme.HeaderBg
         )
         BasaltDesktopCanvas.DrawTextAa(
             win,
@@ -687,7 +753,7 @@ public class SettingsApp {
             _status,
             0,
             _statusLen,
-            0xFF98A3B3U,
+            _theme.TextMuted,
             s
         )
 
@@ -722,17 +788,17 @@ public class SettingsApp {
             4U * s,
             s,
             if active {
-                0xFF2B3442U
+                _theme.HoverBg
             } else {
-                0xFF171E28U
+                _theme.CardBg
             },
             if active {
-                0xFFD97736U
+                _theme.AccentCopper
             } else {
-                0xFF333D4EU
+                _theme.Border
             }
         )
-        BasaltDesktopCanvas.DrawTextAa(win, int32(x + (12U * s)), int32(y + (7U * s)), label, 0xFFF2F4F8U, s)
+        BasaltDesktopCanvas.DrawTextAa(win, int32(x + (12U * s)), int32(y + (7U * s)), label, _theme.TextPrimary, s)
     }
 }
 

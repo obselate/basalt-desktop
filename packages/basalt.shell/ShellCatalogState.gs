@@ -25,6 +25,12 @@ public class ShellCatalogState {
     /// Upper anti-DoS ceiling on dynamically fetched installed package records.
     public const MaxPackagesCap int32 = 256
 
+    /// Maximum number of user-created Start panel app folders.
+    public const MaxFolders int32 = 8
+
+    /// Maximum stored ASCII bytes per Start panel folder name.
+    public const FolderNameStride int32 = 16
+
     /// Number of ring slots in notification history.
     public const MaxNotifications int32 = 32
 
@@ -54,6 +60,18 @@ public class ShellCatalogState {
 
     /// Per-app pinned flag (1 when pinned to Start and Open Edge).
     public var AppPinned[]uint32 = [16]uint32{}
+
+    /// Per-app Start folder assignment (`0`=ungrouped, `1..MaxFolders`=1-based folder identifier).
+    public var AppFolder[]uint32 = [16]uint32{}
+
+    /// Active flag per Start panel folder slot (`1` when populated).
+    public var FolderActive[]uint32 = [8]uint32{}
+
+    /// Flat ASCII folder name storage (`MaxFolders * FolderNameStride`).
+    public var FolderNames[]uint8 = [128]uint8{}
+
+    /// Valid ASCII byte lengths per folder slot.
+    public var FolderNameLens[]int32 = [8]int32{}
 
     /// Per-app active window count from the latest `ListWindows` refresh.
     public var AppWinCount[]int32 = [16]int32{}
@@ -145,6 +163,9 @@ public class ShellCatalogState {
     /// Reusable 16-byte preference persistence buffer.
     private var _cfgBuf[]uint8 = [16]uint8{}
 
+    /// Reusable 1024-byte persistence buffer for `/data/folders.cfg`.
+    private var _folderCfgBuf[]uint8 = [1024]uint8{}
+
     /// Reusable 48-byte ASCII staging buffer for package ID comparisons.
     private var _tmpId[]uint8 = [48]uint8{}
 
@@ -178,8 +199,10 @@ public class ShellCatalogState {
         AddDefaultApp("basalt.sysmon", "System", 1U)
         AddDefaultApp("basalt.settings", "Settings", 1U)
 
+        ResetFolders()
         LoadPrefs()
         RefreshInstalledApps(dir)
+        LoadFolders()
         RefreshServices(dir)
         PushNotification("Basalt Desktop ready", 0U, 0U, SipAbi.ReadTsc(), tscHz)
     }
@@ -590,6 +613,7 @@ public class ShellCatalogState {
         let nextLabels = [nextCap * AppLabelStride]uint8{}
         let nextLabelLens = [nextCap]int32{}
         let nextPinned = [nextCap]uint32{}
+        let nextFolder = [nextCap]uint32{}
         let nextWinCount = [nextCap]int32{}
         let nextLastWin = [nextCap]uint32{}
         let nextAttn = [nextCap]uint32{}
@@ -611,6 +635,7 @@ public class ShellCatalogState {
             nextTags[i] = AppGroupTags[i]
             nextLabelLens[i] = AppLabelLens[i]
             nextPinned[i] = AppPinned[i]
+            nextFolder[i] = AppFolder[i]
             nextWinCount[i] = AppWinCount[i]
             nextLastWin[i] = AppLastWinId[i]
             nextAttn[i] = AppAttention[i]
@@ -624,6 +649,7 @@ public class ShellCatalogState {
         let oldLabels = AppLabels
         let oldLabelLens = AppLabelLens
         let oldPinned = AppPinned
+        let oldFolder = AppFolder
         let oldWinCount = AppWinCount
         let oldLastWin = AppLastWinId
         let oldAttn = AppAttention
@@ -635,6 +661,7 @@ public class ShellCatalogState {
         AppLabels = nextLabels
         AppLabelLens = nextLabelLens
         AppPinned = nextPinned
+        AppFolder = nextFolder
         AppWinCount = nextWinCount
         AppLastWinId = nextLastWin
         AppAttention = nextAttn
@@ -647,6 +674,7 @@ public class ShellCatalogState {
         SipHeap.Release(oldLabels)
         SipHeap.Release(oldLabelLens)
         SipHeap.Release(oldPinned)
+        SipHeap.Release(oldFolder)
         SipHeap.Release(oldWinCount)
         SipHeap.Release(oldLastWin)
         SipHeap.Release(oldAttn)
@@ -677,6 +705,7 @@ public class ShellCatalogState {
         }
         AppLabelLens[slot] = l
         AppPinned[slot] = pinned
+        AppFolder[slot] = 0U
         AppWinCount[slot] = 0
         AppLastWinId[slot] = 0U
         AppAttention[slot] = 0U
@@ -708,5 +737,275 @@ public class ShellCatalogState {
             k = k + 1
         }
         AppLabelLens[slot] = outLen
+    }
+
+    /// Clears all in-memory Start panel folder metadata and app folder assignments.
+    private func ResetFolders() void {
+        var f int32 = 0
+        while f < MaxFolders {
+            FolderActive[f] = 0U
+            FolderNameLens[f] = 0
+            f = f + 1
+        }
+        var i int32 = 0
+        while i < AppFolder.Length {
+            AppFolder[i] = 0U
+            i = i + 1
+        }
+    }
+
+    /// Returns the count of active Start panel app folders.
+    /// @returns Active folder count (`0..MaxFolders`).
+    public func CountActiveFolders() int32 {
+        var count int32 = 0
+        var f int32 = 0
+        while f < MaxFolders {
+            if FolderActive[f] != 0U {
+                count = count + 1
+            }
+            f = f + 1
+        }
+        return count
+    }
+
+    /// Counts pinned applications currently assigned to <paramref name="folderId"/>.
+    /// @param folderId One-based folder identifier (`1..MaxFolders`).
+    /// @returns Assigned application count.
+    public func CountAppsInFolder(folderId uint32) int32 {
+        if folderId == 0U || folderId > uint32(MaxFolders) {
+            return 0
+        }
+        var count int32 = 0
+        var i int32 = 0
+        while i < AppCount {
+            if AppPinned[i] != 0U && AppFolder[i] == folderId {
+                count = count + 1
+            }
+            i = i + 1
+        }
+        return count
+    }
+
+    /// Creates a new Start panel app folder using the first free slot and persists `/data/folders.cfg`.
+    /// @param name Initial ASCII folder name literal.
+    /// @returns One-based folder identifier (`1..MaxFolders`), or `0` when all slots are full.
+    public func CreateFolder(name string) uint32 {
+        var slot int32 = -1
+        var f int32 = 0
+        while f < MaxFolders {
+            if FolderActive[f] == 0U {
+                slot = f
+                break
+            }
+            f = f + 1
+        }
+        if slot < 0 {
+            return 0U
+        }
+        var nLen int32 = 0
+        let baseOff = slot * FolderNameStride
+        while nLen < name.Length && nLen < FolderNameStride {
+            let ch = uint8(name[nLen])
+            FolderNames[baseOff + nLen] = if ch >= 32U && ch <= 126U && ch != 58U {
+                ch
+            } else {
+                32U
+            }
+            nLen = nLen + 1
+        }
+        FolderNameLens[slot] = nLen
+        FolderActive[slot] = 1U
+        SaveFolders()
+        return uint32(slot + 1)
+    }
+
+    /// Renames an existing Start panel app folder and persists `/data/folders.cfg`.
+    /// @param folderId One-based folder identifier (`1..MaxFolders`).
+    /// @param buf Source ASCII byte array.
+    /// @param length Valid byte count.
+    public func RenameFolder(folderId uint32, buf[]uint8, length int32) void {
+        if folderId == 0U || folderId > uint32(MaxFolders) || length <= 0 {
+            return
+        }
+        let slot = int32(folderId - 1U)
+        if FolderActive[slot] == 0U {
+            return
+        }
+        var nLen int32 = 0
+        let baseOff = slot * FolderNameStride
+        while nLen < length && nLen < FolderNameStride && nLen < buf.Length {
+            let ch = buf[nLen]
+            FolderNames[baseOff + nLen] = if ch >= 32U && ch <= 126U && ch != 58U {
+                ch
+            } else {
+                32U
+            }
+            nLen = nLen + 1
+        }
+        FolderNameLens[slot] = nLen
+        SaveFolders()
+    }
+
+    /// Deletes a Start panel app folder, returning all member apps back to Pinned, and persists `/data/folders.cfg`.
+    /// @param folderId One-based folder identifier (`1..MaxFolders`).
+    public func DeleteFolder(folderId uint32) void {
+        if folderId == 0U || folderId > uint32(MaxFolders) {
+            return
+        }
+        let slot = int32(folderId - 1U)
+        FolderActive[slot] = 0U
+        FolderNameLens[slot] = 0
+        var i int32 = 0
+        while i < AppCount {
+            if AppFolder[i] == folderId {
+                AppFolder[i] = 0U
+            }
+            i = i + 1
+        }
+        SaveFolders()
+    }
+
+    /// Assigns or unassigns catalog app <paramref name="appIdx"/> to Start folder <paramref name="folderId"/>.
+    /// @param appIdx Zero-based catalog app index.
+    /// @param folderId One-based folder identifier, or `0` to ungroup back to Pinned.
+    public func SetAppFolder(appIdx int32, folderId uint32) void {
+        if appIdx < 0 || appIdx >= AppCount {
+            return
+        }
+        if folderId > uint32(MaxFolders) {
+            return
+        }
+        if folderId != 0U && FolderActive[int32(folderId - 1U)] == 0U {
+            return
+        }
+        AppFolder[appIdx] = folderId
+        SaveFolders()
+    }
+
+    /// Serializes Start panel folders and app assignments to `/data/folders.cfg`.
+    public func SaveFolders() void {
+        let fs BasaltFs? = _appFs
+        if fs == nil {
+            return
+        }
+        var len int32 = 0
+        var f int32 = 0
+        while f < MaxFolders {
+            if FolderActive[f] != 0U {
+                let fLen = FolderNameLens[f]
+                if (len + fLen + 6) < _folderCfgBuf.Length {
+                    BasaltDesktopFormat.AppendLiteral(_folderCfgBuf, ref len, _folderCfgBuf.Length, "F:")
+                    BasaltDesktopFormat.AppendU32(_folderCfgBuf, ref len, _folderCfgBuf.Length, uint32(f + 1))
+                    BasaltDesktopFormat.AppendChar(_folderCfgBuf, ref len, _folderCfgBuf.Length, 58U)
+                    BasaltDesktopFormat.AppendSlice(
+                        _folderCfgBuf,
+                        ref len,
+                        _folderCfgBuf.Length,
+                        FolderNames,
+                        f * FolderNameStride,
+                        fLen
+                    )
+                    BasaltDesktopFormat.AppendChar(_folderCfgBuf, ref len, _folderCfgBuf.Length, 10U)
+                }
+            }
+            f = f + 1
+        }
+        var i int32 = 0
+        while i < AppCount {
+            let fid = AppFolder[i]
+            if fid >= 1U && fid <= uint32(MaxFolders) {
+                let idLen = AppIdLens[i]
+                if (len + idLen + 6) < _folderCfgBuf.Length {
+                    BasaltDesktopFormat.AppendLiteral(_folderCfgBuf, ref len, _folderCfgBuf.Length, "A:")
+                    BasaltDesktopFormat.AppendSlice(
+                        _folderCfgBuf,
+                        ref len,
+                        _folderCfgBuf.Length,
+                        AppIds,
+                        i * AppIdStride,
+                        idLen
+                    )
+                    BasaltDesktopFormat.AppendChar(_folderCfgBuf, ref len, _folderCfgBuf.Length, 58U)
+                    BasaltDesktopFormat.AppendU32(_folderCfgBuf, ref len, _folderCfgBuf.Length, fid)
+                    BasaltDesktopFormat.AppendChar(_folderCfgBuf, ref len, _folderCfgBuf.Length, 10U)
+                }
+            }
+            i = i + 1
+        }
+        let _ = fs.WriteAllBytes("/data", "folders.cfg", _folderCfgBuf, len)
+    }
+
+    /// Loads Start panel folders and app assignments from `/data/folders.cfg`.
+    private func LoadFolders() void {
+        let fs BasaltFs? = _appFs
+        if fs == nil {
+            return
+        }
+        var n int32 = 0
+        if fs.ReadAllBytes("/data/folders.cfg", _folderCfgBuf, out n) != SipServiceProtocol.RpcOk || n <= 0 {
+            return
+        }
+        var pos int32 = 0
+        while pos < n {
+            let lineStart = pos
+            while pos < n && _folderCfgBuf[pos] != 10U && _folderCfgBuf[pos] != 13U {
+                pos = pos + 1
+            }
+            let lineEnd = pos
+            while pos < n && (_folderCfgBuf[pos] == 10U || _folderCfgBuf[pos] == 13U) {
+                pos = pos + 1
+            }
+            if (lineEnd - lineStart) < 4 || _folderCfgBuf[lineStart + 1] != 58U {
+                continue
+            }
+            let kind = _folderCfgBuf[lineStart]
+            if kind == 70U {
+                let d = _folderCfgBuf[lineStart + 2]
+                if d >= 49U && d <= 56U && (lineStart + 3) < lineEnd && _folderCfgBuf[lineStart + 3] == 58U {
+                    let slot = int32(d - 49U)
+                    var nLen int32 = 0
+                    var k = lineStart + 4
+                    let baseOff = slot * FolderNameStride
+                    while k < lineEnd && nLen < FolderNameStride {
+                        FolderNames[baseOff + nLen] = _folderCfgBuf[k]
+                        nLen = nLen + 1
+                        k = k + 1
+                    }
+                    FolderNameLens[slot] = nLen
+                    FolderActive[slot] = 1U
+                }
+            } else if kind == 65U {
+                var sep = lineStart + 2
+                while sep < lineEnd && _folderCfgBuf[sep] != 58U {
+                    sep = sep + 1
+                }
+                if (sep + 1) < lineEnd {
+                    let d = _folderCfgBuf[sep + 1]
+                    if d >= 49U && d <= 56U {
+                        let fid = uint32(d - 48U)
+                        let idLen = sep - (lineStart + 2)
+                        var a int32 = 0
+                        while a < AppCount {
+                            if AppIdLens[a] == idLen {
+                                var match = true
+                                var c int32 = 0
+                                while c < idLen {
+                                    if AppIds[(a * AppIdStride) + c] != _folderCfgBuf[lineStart + 2 + c] {
+                                        match = false
+                                        break
+                                    }
+                                    c = c + 1
+                                }
+                                if match && FolderActive[int32(fid - 1U)] != 0U {
+                                    AppFolder[a] = fid
+                                    break
+                                }
+                            }
+                            a = a + 1
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -115,6 +115,9 @@ namespace Basalt.Desktop.Sdk
         /// <summary>One-based identifier of the currently focused window, or 0 when unfocused.</summary>
         public readonly uint FocusedWindowId;
 
+        /// <summary>Active desktop chrome theme preset identifier (`VulkanCapsuleProtocol.CompTheme*`).</summary>
+        public readonly uint ActiveTheme;
+
         /// <summary>Initializes a new desktop geometry snapshot.</summary>
         /// <param name="width">Desktop width in pixels.</param>
         /// <param name="height">Desktop height in pixels.</param>
@@ -122,13 +125,15 @@ namespace Basalt.Desktop.Sdk
         /// <param name="cursorX">Cursor X coordinate.</param>
         /// <param name="cursorY">Cursor Y coordinate.</param>
         /// <param name="focusedWindowId">Focused window identifier, or 0.</param>
+        /// <param name="activeTheme">Active desktop theme preset identifier (`0..2`).</param>
         public BasaltDesktopGeometry(
             uint width,
             uint height,
             uint uiScale,
             uint cursorX,
             uint cursorY,
-            uint focusedWindowId)
+            uint focusedWindowId,
+            uint activeTheme = 0U)
         {
             Width = width;
             Height = height;
@@ -136,19 +141,25 @@ namespace Basalt.Desktop.Sdk
             CursorX = cursorX;
             CursorY = cursorY;
             FocusedWindowId = focusedWindowId;
+            ActiveTheme = activeTheme;
         }
 
         /// <summary>Unpacks a <see cref="BasaltDesktopGeometry"/> value from a `CompOpQueryDesktopGeometry` <see cref="RpcReply"/>.</summary>
         /// <param name="reply">Reply returned by `CompOpQueryDesktopGeometry`.</param>
         /// <returns>Decoded desktop geometry snapshot.</returns>
         public static BasaltDesktopGeometry FromRpcReply(RpcReply reply)
-            => new BasaltDesktopGeometry(
+        {
+            uint scale = VulkanCapsuleProtocol.UnpackLowU32(reply.Res1);
+            uint theme = VulkanCapsuleProtocol.UnpackHighU32(reply.Res1);
+            return new BasaltDesktopGeometry(
                 VulkanCapsuleProtocol.UnpackLowU32(reply.Res0),
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res0),
-                reply.Res1 >= 1UL ? (uint)reply.Res1 : 1U,
+                scale >= 1U ? scale : 1U,
                 VulkanCapsuleProtocol.UnpackLowU32(reply.Res2),
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res2),
-                (uint)reply.Res3);
+                (uint)reply.Res3,
+                theme);
+        }
     }
 
     /// <summary>Input or window lifecycle event delivered by `UI.COMP` via the SPSC event ring or `CompOpPollEvent`.</summary>
@@ -242,6 +253,9 @@ namespace Basalt.Desktop.Sdk
 
         /// <summary>Gets the liveness ping correlation nonce on `CompEventPing`.</summary>
         public uint PingNonce => Param0;
+
+        /// <summary>Gets the active desktop theme preset identifier on `CompEventThemeChanged`.</summary>
+        public uint ThemeId => Param0;
 
         /// <summary>Unpacks a <see cref="BasaltWindowEvent"/> from a `CompOpPollEvent` <see cref="RpcReply"/>.</summary>
         /// <param name="reply">Reply returned by `CompOpPollEvent`.</param>
@@ -663,6 +677,41 @@ namespace Basalt.Desktop.Sdk
             }
         }
 
+        /// <summary>Packs up to 16 printable ASCII bytes from a slice into two little-endian 64-bit inline wire words without allocating.</summary>
+        /// <param name="ascii">Source ASCII byte array.</param>
+        /// <param name="offset">Starting byte offset inside <paramref name="ascii"/>.</param>
+        /// <param name="length">Valid byte count.</param>
+        /// <param name="title0">Receives bytes 0..7 packed little-endian.</param>
+        /// <param name="title1">Receives bytes 8..15 packed little-endian.</param>
+        public static void PackTitleAscii(byte[] ascii, int offset, int length, out ulong title0, out ulong title1)
+        {
+            title0 = 0UL;
+            title1 = 0UL;
+            if (ascii == null || offset < 0 || length <= 0 || offset >= ascii.Length)
+            {
+                return;
+            }
+            int avail = ascii.Length - offset;
+            int limit = length < avail ? length : avail;
+            if (limit > 16)
+            {
+                limit = 16;
+            }
+            for (int i = 0; i < limit; i++)
+            {
+                byte ch = ascii[offset + i];
+                ulong b = (ch >= 32 && ch <= 126) ? (ulong)ch : (ulong)(byte)'?';
+                if (i < 8)
+                {
+                    title0 |= b << (i * 8);
+                }
+                else
+                {
+                    title1 |= b << ((i - 8) * 8);
+                }
+            }
+        }
+
         /// <summary>Encodes <paramref name="title"/> into valid UTF-8 bytes inside <paramref name="destination"/> (up to <see cref="BasaltWindowInfo.MaxTitleBytes"/>), stripping NUL and control characters without splitting multi-byte sequences.</summary>
         /// <param name="title">Optional UTF-8 title string.</param>
         /// <param name="destination">Target byte span.</param>
@@ -805,6 +854,60 @@ namespace Basalt.Desktop.Sdk
         /// <returns>Clamped centered offset, or 0 when <paramref name="itemSpan"/> is greater than or equal to <paramref name="containerSpan"/>.</returns>
         public static uint CenterCoord(uint containerSpan, uint itemSpan)
             => containerSpan > itemSpan ? (containerSpan - itemSpan) / 2U : 0U;
+
+        /// <summary>Packs app name, package ID, and target path UTF-8 byte lengths (each clamped to 255) for `ShellOpRequestPermission`.</summary>
+        /// <param name="appNameLen">Byte length of the app display name.</param>
+        /// <param name="packageIdLen">Byte length of the package identifier.</param>
+        /// <param name="targetPathLen">Byte length of the target resource path.</param>
+        /// <returns>Packed 64-bit length word.</returns>
+        public static ulong PackPermissionPayloadLengths(uint appNameLen, uint packageIdLen, uint targetPathLen)
+            => (ulong)(appNameLen & 0xFFU) | ((ulong)(packageIdLen & 0xFFU) << 8) | ((ulong)(targetPathLen & 0xFFU) << 16);
+
+        /// <summary>Unpacks app name, package ID, and target path UTF-8 byte lengths from a `ShellOpRequestPermission` length word.</summary>
+        /// <param name="packed">Packed 64-bit length word.</param>
+        /// <param name="appNameLen">Receives the app display name byte length.</param>
+        /// <param name="packageIdLen">Receives the package identifier byte length.</param>
+        /// <param name="targetPathLen">Receives the target resource path byte length.</param>
+        public static void UnpackPermissionPayloadLengths(ulong packed, out uint appNameLen, out uint packageIdLen, out uint targetPathLen)
+        {
+            appNameLen = (uint)(packed & 0xFFUL);
+            packageIdLen = (uint)((packed >> 8) & 0xFFUL);
+            targetPathLen = (uint)((packed >> 16) & 0xFFUL);
+        }
+
+        /// <summary>Packs dialog title and initial directory path UTF-8 byte lengths (each clamped to 255) for `ShellOpOpenFilePicker`.</summary>
+        /// <param name="titleLen">Byte length of the picker title.</param>
+        /// <param name="startPathLen">Byte length of the initial directory path.</param>
+        /// <returns>Packed 64-bit length word.</returns>
+        public static ulong PackPickerPayloadLengths(uint titleLen, uint startPathLen)
+            => (ulong)(titleLen & 0xFFU) | ((ulong)(startPathLen & 0xFFU) << 8);
+
+        /// <summary>Unpacks dialog title and initial directory path UTF-8 byte lengths from a `ShellOpOpenFilePicker` length word.</summary>
+        /// <param name="packed">Packed 64-bit length word.</param>
+        /// <param name="titleLen">Receives the picker title byte length.</param>
+        /// <param name="startPathLen">Receives the initial directory path byte length.</param>
+        public static void UnpackPickerPayloadLengths(ulong packed, out uint titleLen, out uint startPathLen)
+        {
+            titleLen = (uint)(packed & 0xFFUL);
+            startPathLen = (uint)((packed >> 8) & 0xFFUL);
+        }
+
+        /// <summary>Returns the Inline compositor title-bar height in pixels for <paramref name="uiScale"/>.</summary>
+        /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
+        /// <returns>Title-bar height in pixels (`26` at 1x, `52` at 2x).</returns>
+        public static uint TitleBarHeight(uint uiScale) => 26U * (uiScale >= 2U ? 2U : 1U);
+
+        /// <summary>Returns the left pixel inset reserved for the compositor Basalt window-menu symbol inside a shared title bar.</summary>
+        /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
+        /// <returns>Left inset in pixels (`26` at 1x, `52` at 2x).</returns>
+        public static uint SharedTitleBarLeftInset(uint uiScale) => 26U * (uiScale >= 2U ? 2U : 1U);
+
+        /// <summary>Returns the right pixel inset reserved for compositor window controls inside a shared title bar.</summary>
+        /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
+        /// <param name="hasAlwaysOnTop">True when the Always-on-top chevron button occupies a fourth slot.</param>
+        /// <returns>Right inset in pixels (`76` or `100` at 1x, doubled at 2x).</returns>
+        public static uint SharedTitleBarRightInset(uint uiScale, bool hasAlwaysOnTop = false)
+            => (hasAlwaysOnTop ? 100U : 76U) * (uiScale >= 2U ? 2U : 1U);
 
         /// <summary>Computes the canonical 64-bit FNV-1a lowercase ASCII application grouping tag for <paramref name="packageId"/>.</summary>
         /// <param name="packageId">ASCII package identifier (for example <c>"basalt.files"</c>).</param>
@@ -1171,5 +1274,75 @@ namespace Basalt.Desktop.Sdk
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res2),
                 VulkanCapsuleProtocol.UnpackHighU32(reply.Res3) != 0U,
                 VulkanCapsuleProtocol.UnpackLowU32(reply.Res3));
+    }
+
+    /// <summary>Outcome of a trusted permission prompt polled via `ShellOpPollPermission`.</summary>
+    public readonly struct BasaltPermissionResult
+    {
+        /// <summary>Shell-assigned one-based permission prompt identifier.</summary>
+        public readonly uint PromptId;
+
+        /// <summary>Current prompt state (`VulkanCapsuleProtocol.PromptState*`).</summary>
+        public readonly uint State;
+
+        /// <summary>Initializes a new permission prompt result.</summary>
+        /// <param name="promptId">One-based prompt identifier.</param>
+        /// <param name="state">Prompt state constant.</param>
+        public BasaltPermissionResult(uint promptId, uint state)
+        {
+            PromptId = promptId;
+            State = state;
+        }
+
+        /// <summary>Gets a value indicating whether the user has not yet answered the prompt.</summary>
+        public bool IsPending => State == VulkanCapsuleProtocol.PromptStatePending;
+
+        /// <summary>Gets a value indicating whether the user explicitly allowed the request.</summary>
+        public bool IsAllowed => State == VulkanCapsuleProtocol.PromptStateAllowed;
+
+        /// <summary>Gets a value indicating whether the user explicitly denied the request.</summary>
+        public bool IsDenied => State == VulkanCapsuleProtocol.PromptStateDenied;
+
+        /// <summary>Gets a value indicating whether the prompt was cancelled.</summary>
+        public bool IsCancelled => State == VulkanCapsuleProtocol.PromptStateCancelled;
+
+        /// <summary>Unpacks a <see cref="BasaltPermissionResult"/> from a `ShellOpPollPermission` <see cref="RpcReply"/>.</summary>
+        /// <param name="reply">Reply returned by `ShellOpPollPermission`.</param>
+        /// <returns>Decoded permission prompt result.</returns>
+        public static BasaltPermissionResult FromRpcReply(RpcReply reply)
+            => new BasaltPermissionResult((uint)reply.Res0, (uint)reply.Res1);
+    }
+
+    /// <summary>Outcome of a shell-mediated file or folder picker polled via `ShellOpPollFilePicker`.</summary>
+    public readonly struct BasaltFilePickerResult
+    {
+        /// <summary>Shell-assigned one-based file picker identifier.</summary>
+        public readonly uint PickerId;
+
+        /// <summary>Current picker state (`VulkanCapsuleProtocol.PromptState*`).</summary>
+        public readonly uint State;
+
+        /// <summary>UTF-8 byte length of the selected path copied to the caller buffer, or 0 when pending or cancelled.</summary>
+        public readonly int SelectedPathLength;
+
+        /// <summary>Initializes a new file picker poll result.</summary>
+        /// <param name="pickerId">One-based picker identifier.</param>
+        /// <param name="state">Picker state constant.</param>
+        /// <param name="selectedPathLength">Copied UTF-8 byte length of the selected path.</param>
+        public BasaltFilePickerResult(uint pickerId, uint state, int selectedPathLength)
+        {
+            PickerId = pickerId;
+            State = state;
+            SelectedPathLength = selectedPathLength;
+        }
+
+        /// <summary>Gets a value indicating whether the picker dialog is still open.</summary>
+        public bool IsPending => State == VulkanCapsuleProtocol.PromptStatePending;
+
+        /// <summary>Gets a value indicating whether the user confirmed a file or folder selection.</summary>
+        public bool IsSelected => State == VulkanCapsuleProtocol.PromptStateAllowed;
+
+        /// <summary>Gets a value indicating whether the picker was cancelled or dismissed.</summary>
+        public bool IsCancelled => State == VulkanCapsuleProtocol.PromptStateCancelled;
     }
 }

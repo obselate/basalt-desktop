@@ -330,6 +330,22 @@ namespace Basalt.Desktop.Sdk
             return _session.Call(VulkanCapsuleProtocol.CompOpManageWorkspace, VulkanCapsuleProtocol.WorkspaceOpRename, workspaceId, name0, name1).Status;
         }
 
+        /// <summary>Renames an existing linked workspace using an ASCII byte slice without allocating.</summary>
+        /// <param name="workspaceId">Zero-based target workspace index.</param>
+        /// <param name="asciiName">Source ASCII byte array containing the new workspace name.</param>
+        /// <param name="offset">Starting byte offset inside <paramref name="asciiName"/>.</param>
+        /// <param name="length">Valid byte count (up to 16 bytes).</param>
+        /// <returns>Signed RPC status code (0 on success).</returns>
+        public int RenameWorkspace(uint workspaceId, byte[] asciiName, int offset, int length)
+        {
+            if (_session == null || !_session.IsConnected)
+            {
+                return SipServiceProtocol.RpcErrInvalid;
+            }
+            BasaltDesktopWire.PackTitleAscii(asciiName, offset, length, out ulong name0, out ulong name1);
+            return _session.Call(VulkanCapsuleProtocol.CompOpManageWorkspace, VulkanCapsuleProtocol.WorkspaceOpRename, workspaceId, name0, name1).Status;
+        }
+
         /// <summary>Removes an empty linked workspace.</summary>
         /// <param name="workspaceId">Zero-based target workspace index.</param>
         /// <returns>Signed RPC status code (0 on success).</returns>

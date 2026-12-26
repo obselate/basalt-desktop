@@ -329,13 +329,19 @@ public class GpuDriverServiceHandler : IServiceRequestHandler, IServiceLifecycle
                     gopStride,
                     gopFormat
                 ) {
-                    outErrCode = if VendorPcieGpuDevice.LastInitError != 0UL {
-                        VendorPcieGpuDevice.LastInitError
+                    if gopVmo != 0UL || _virtioPcie != nil {
+                        VendorPcieGpuDevice.ShutdownHardware()
+                        vDev.Dispose()
+                        _vendorPcie = nil
                     } else {
-                        0xDEAD3C60UL
+                        outErrCode = if VendorPcieGpuDevice.LastInitError != 0UL {
+                            VendorPcieGpuDevice.LastInitError
+                        } else {
+                            0xDEAD3C60UL
+                        }
+                        ShutdownHardwareAndResources()
+                        return false
                     }
-                    ShutdownHardwareAndResources()
-                    return false
                 }
             } else {
                 vDev.Dispose()
@@ -392,9 +398,7 @@ public class GpuDriverServiceHandler : IServiceRequestHandler, IServiceLifecycle
         var r3 uint64 = 0UL
 
         if op == VulkanCapsuleProtocol.VkOpQueryPhysicalDevice {
-            if VirtioGpuDevice.BackendKind != VulkanCapsuleProtocol.GpuBackendVirtioVtd &&
-                VendorPcieGpuDevice
-                .IsActive {
+            if PreferVendorScanout() {
                 r0 = (uint64(VendorPcieGpuDevice.DeviceId) << 16) | uint64(VendorPcieGpuDevice.VendorId)
                 r1 = uint64(VulkanCapsuleProtocol.GpuBackendVendorPcie)
                 r2 = (uint64(VendorPcieGpuDevice.DisplayHeight) << 32) | uint64(VendorPcieGpuDevice.DisplayWidth)
@@ -549,8 +553,8 @@ public class GpuDriverServiceHandler : IServiceRequestHandler, IServiceLifecycle
                 return RpcReply.Deferred
             }
         } else if op == VulkanCapsuleProtocol.VkOpQueryDisplayInfo {
-            let useVendor = VirtioGpuDevice.BackendKind != VulkanCapsuleProtocol.GpuBackendVirtioVtd &&
-                VendorPcieGpuDevice.IsActive
+            let _ = VirtioGpuDevice.PollDisplayConfigChange()
+            let useVendor = PreferVendorScanout()
             let dispW = if useVendor {
                 VendorPcieGpuDevice.DisplayWidth
             } else {
@@ -1299,6 +1303,17 @@ public class GpuDriverServiceHandler : IServiceRequestHandler, IServiceLifecycle
         return SipServiceProtocol.RpcOk
     }
 
+    /// Returns true when the vendor PCIe GPU backend should handle primary display queries and scanout presentation.
+    /// @returns True when non-VirtIO vendor hardware drives CRTC, shares the GOP aperture, or no GOP fallback exists.
+    private func PreferVendorScanout() bool {
+        if VirtioGpuDevice.BackendKind == VulkanCapsuleProtocol.GpuBackendVirtioVtd || !VendorPcieGpuDevice.IsActive {
+            return false
+        }
+        return VendorPcieGpuDevice.UsesHardwareCrtc ||
+            VendorPcieGpuDevice.SharesGopAperture ||
+            !VirtioGpuDevice.HasGopScanout
+    }
+
     /// Returns true when <paramref name="request"/> is authorized for hardware display scanout and vendor GPU telemetry.
     /// @param request Decoded incoming GPU.VK client request.
     /// @returns True for privileged Base OS callers or packages granted `PackageCapability.PciDisplay`.
@@ -1745,7 +1760,7 @@ public class GpuDriverServiceHandler : IServiceRequestHandler, IServiceLifecycle
             if mirrorGop {
                 let _ = VirtioGpuDevice.BlitToGopWc(srcVaddr, stride, dx, dy, dw, dh)
             }
-        } else if VendorPcieGpuDevice.IsActive && !forceGopOnly {
+        } else if PreferVendorScanout() && !forceGopOnly {
             if !VendorPcieGpuDevice.PresentFrameRect(srcVaddr, imgW, imgH, stride, dx, dy, dw, dh) {
                 return SipServiceProtocol.RpcErrIo
             }

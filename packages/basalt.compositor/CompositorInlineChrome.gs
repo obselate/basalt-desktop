@@ -83,6 +83,27 @@ public shared class CompositorInlineChrome {
         return (winFlags & mask) != 0U
     }
 
+    /// Returns true when <paramref name="winFlags"/> designates a framed window whose top strip is owned by the client under server-drawn controls.
+    /// @param winFlags Compositor window flag bitmask.
+    /// @returns True when `WindowFlagSharedTitleBar` applies on a server-framed window.
+    public func IsSharedTitleBar(winFlags uint32) bool -> !IsServerFrameless(winFlags) &&
+        (winFlags & VulkanCapsuleProtocol.WindowFlagSharedTitleBar) != 0U
+
+    /// Returns the vertical pixel chrome offset above the client top edge (`wy`) for <paramref name="winFlags"/>.
+    /// @param winFlags Compositor window flag bitmask.
+    /// @param uiScale Active integer HiDPI scale factor.
+    /// @returns `0` for frameless, `BorderPx` for shared title bar, or `TitleBarH + BorderPx` for standard framed windows.
+    public func ChromeTopPx(winFlags uint32, uiScale uint32) uint32 {
+        if IsServerFrameless(winFlags) {
+            return 0U
+        }
+        let border = BorderPx(uiScale)
+        if IsSharedTitleBar(winFlags) {
+            return border
+        }
+        return TitleBarH(uiScale) + border
+    }
+
     /// Returns true when <paramref name="winFlags"/> allows edge or corner resizing in floating state.
     /// @param winFlags Compositor window flag bitmask.
     /// @param state Active WindowState constant.
@@ -130,9 +151,10 @@ public shared class CompositorInlineChrome {
         uiScale uint32
     ) uint32 {
         let frameless = IsServerFrameless(winFlags)
+        let shared = IsSharedTitleBar(winFlags)
         let border = BorderPx(uiScale)
         let titleH = TitleBarH(uiScale)
-        let chromeTop = titleH + border
+        let chromeTop = ChromeTopPx(winFlags, uiScale)
         let outerX0 = if frameless {
             wx
         } else if wx >= border {
@@ -230,8 +252,17 @@ public shared class CompositorInlineChrome {
         if frameless {
             return HitClient
         }
-        if wy >= titleH && py < wy && py >= (wy - titleH) {
-            let ty = wy - titleH
+        let inTitleBar = if shared {
+            py >= wy && py < (wy + titleH)
+        } else {
+            wy >= titleH && py < wy && py >= (wy - titleH)
+        }
+        if inTitleBar {
+            let ty = if shared {
+                wy
+            } else {
+                wy - titleH
+            }
             let btnW = 24U * uiScale
             let btnStart = wx + ww
             let closeX = if ww > btnW {
@@ -269,7 +300,7 @@ public shared class CompositorInlineChrome {
             if px >= wx && px < symEnd {
                 return HitSymbol
             }
-            if (winFlags & VulkanCapsuleProtocol.WindowFlagSharedTitleBar) != 0U && sharedW > 0U && sharedH > 0U {
+            if shared && sharedW > 0U && sharedH > 0U {
                 let sx0 = wx + sharedX
                 let sy0 = ty + sharedY
                 if px >= sx0 && px < (sx0 + sharedW) && py >= sy0 && py < (sy0 + sharedH) {
@@ -327,7 +358,8 @@ public shared class CompositorInlineChrome {
         }
         let border = BorderPx(uiScale)
         let titleH = TitleBarH(uiScale)
-        let chromeTop = titleH + border
+        let shared = IsSharedTitleBar(winFlags)
+        let chromeTop = ChromeTopPx(winFlags, uiScale)
         let bx = if wx >= border {
             wx - border
         } else {
@@ -373,6 +405,9 @@ public shared class CompositorInlineChrome {
                 0U
             )
         }
+        if shared {
+            return
+        }
         let ty = if wy >= titleH {
             wy - titleH
         } else {
@@ -414,50 +449,26 @@ public shared class CompositorInlineChrome {
             4U * uiScale
         }
         let symColor = CompositorTheme.SymbolColor(isFocused)
-        let symLeft = wx + (7U * uiScale)
-        let symTop = ty + (6U * uiScale)
-        EmitClippedRect(
-            cmdBuf,
-            ref cursor,
-            cmdLimit,
-            symLeft,
-            symTop,
-            3U * uiScale,
-            14U * uiScale,
-            scX0,
-            scY0,
-            scX1,
-            scY1,
-            symColor
+        let symLeft = wx + (5U * uiScale)
+        let symTop = ty +
+            (
+            if th > CompositorFontAtlas.MarkSize {
+                (th - CompositorFontAtlas.MarkSize) / 2U
+            } else {
+                0U
+            }
         )
-        EmitClippedRect(
-            cmdBuf,
-            ref cursor,
-            cmdLimit,
-            symLeft + (4U * uiScale),
-            symTop + (2U * uiScale),
-            3U * uiScale,
-            12U * uiScale,
-            scX0,
-            scY0,
-            scX1,
-            scY1,
-            symColor
-        )
-        EmitClippedRect(
-            cmdBuf,
-            ref cursor,
-            cmdLimit,
-            symLeft + (8U * uiScale),
-            symTop + (5U * uiScale),
-            3U * uiScale,
-            9U * uiScale,
-            scX0,
-            scY0,
-            scX1,
-            scY1,
-            symColor
-        )
+        if fontAtlasImg != 0U {
+            CompositorFontAtlas.EmitBasaltMark(
+                cmdBuf,
+                ref cursor,
+                cmdLimit,
+                fontAtlasImg,
+                int32(symLeft),
+                int32(symTop),
+                symColor
+            )
+        }
 
         if isFocused {
             let lineW = if ww > reservedRight {
@@ -506,6 +517,174 @@ public shared class CompositorInlineChrome {
             )
         }
 
+        EmitWindowControlGlyphs(
+            cmdBuf,
+            ref cursor,
+            cmdLimit,
+            wx,
+            ty,
+            ww,
+            winFlags,
+            isFocused,
+            scX0,
+            scY0,
+            scX1,
+            scY1,
+            uiScale
+        )
+    }
+
+    /// Overlays the Basalt menu mark, focused copper accent line, and right-side window controls atop a client-owned shared title bar strip.
+    /// @param cmdBuf Writable command buffer virtual base.
+    /// @param cursor Command buffer byte cursor updated in place.
+    /// @param cmdLimit Exclusive command buffer limit.
+    /// @param fontAtlasImg Registered R8_UNORM glyph atlas image id, or 0.
+    /// @param wx Client left X coordinate.
+    /// @param wy Client top Y coordinate (also shared title-bar top).
+    /// @param ww Client width in pixels.
+    /// @param wh Client height in pixels.
+    /// @param winFlags Window flag bitmask.
+    /// @param isFocused True when this window holds keyboard focus.
+    /// @param scX0 Active scissor left X.
+    /// @param scY0 Active scissor top Y.
+    /// @param scX1 Active scissor exclusive right X.
+    /// @param scY1 Active scissor exclusive bottom Y.
+    /// @param uiScale Active integer HiDPI scale factor.
+    public func EmitSharedTitleBarOverlay(
+        cmdBuf uint64,
+        ref cursor uint64,
+        cmdLimit uint64,
+        fontAtlasImg uint32,
+        wx uint32,
+        wy uint32,
+        ww uint32,
+        wh uint32,
+        winFlags uint32,
+        isFocused bool,
+        scX0 uint32,
+        scY0 uint32,
+        scX1 uint32,
+        scY1 uint32,
+        uiScale uint32
+    ) void {
+        if !IsSharedTitleBar(winFlags) || wh == 0U {
+            return
+        }
+        let titleH = TitleBarH(uiScale)
+        let th = if wh < titleH {
+            wh
+        } else {
+            titleH
+        }
+        let btnW = 24U * uiScale
+        let isOnTop = (winFlags & VulkanCapsuleProtocol.WindowFlagAlwaysOnTop) != 0U
+        let hasClose = ww > btnW
+        let hasMax = ww > (btnW * 2U)
+        let hasMin = ww > (btnW * 3U)
+        let hasOnTopGlyph = isOnTop && ww > (btnW * 4U)
+        let reservedRight = if hasOnTopGlyph {
+            btnW * 4U
+        } else if hasMin {
+            btnW * 3U
+        } else if hasMax {
+            btnW * 2U
+        } else if hasClose {
+            btnW
+        } else {
+            4U * uiScale
+        }
+        if fontAtlasImg != 0U {
+            let symTop = wy +
+                (
+                if th > CompositorFontAtlas.MarkSize {
+                    (th - CompositorFontAtlas.MarkSize) / 2U
+                } else {
+                    0U
+                }
+            )
+            CompositorFontAtlas.EmitBasaltMark(
+                cmdBuf,
+                ref cursor,
+                cmdLimit,
+                fontAtlasImg,
+                int32(wx + (5U * uiScale)),
+                int32(symTop),
+                CompositorTheme.SymbolColor(isFocused)
+            )
+        }
+        if isFocused {
+            let lineW = if ww > reservedRight {
+                ww - reservedRight
+            } else {
+                ww
+            }
+            EmitClippedRect(
+                cmdBuf,
+                ref cursor,
+                cmdLimit,
+                wx,
+                wy,
+                lineW,
+                2U * uiScale,
+                scX0,
+                scY0,
+                scX1,
+                scY1,
+                CompositorTheme.CopperAccent()
+            )
+        }
+        EmitWindowControlGlyphs(
+            cmdBuf,
+            ref cursor,
+            cmdLimit,
+            wx,
+            wy,
+            ww,
+            winFlags,
+            isFocused,
+            scX0,
+            scY0,
+            scX1,
+            scY1,
+            uiScale
+        )
+    }
+
+    /// Emits Close, Maximize, Minimize, and optional Always-on-top control glyphs at the right edge of a title bar.
+    /// @param cmdBuf Writable command buffer virtual base.
+    /// @param cursor Command buffer byte cursor updated in place.
+    /// @param cmdLimit Exclusive command buffer limit.
+    /// @param wx Client left X coordinate.
+    /// @param ty Title-bar top Y coordinate.
+    /// @param ww Client width in pixels.
+    /// @param winFlags Window flag bitmask.
+    /// @param isFocused True when this window holds keyboard focus.
+    /// @param scX0 Active scissor left X.
+    /// @param scY0 Active scissor top Y.
+    /// @param scX1 Active scissor exclusive right X.
+    /// @param scY1 Active scissor exclusive bottom Y.
+    /// @param uiScale Active integer HiDPI scale factor.
+    private func EmitWindowControlGlyphs(
+        cmdBuf uint64,
+        ref cursor uint64,
+        cmdLimit uint64,
+        wx uint32,
+        ty uint32,
+        ww uint32,
+        winFlags uint32,
+        isFocused bool,
+        scX0 uint32,
+        scY0 uint32,
+        scX1 uint32,
+        scY1 uint32,
+        uiScale uint32
+    ) void {
+        let btnW = 24U * uiScale
+        let isOnTop = (winFlags & VulkanCapsuleProtocol.WindowFlagAlwaysOnTop) != 0U
+        let hasClose = ww > btnW
+        let hasMax = ww > (btnW * 2U)
+        let hasMin = ww > (btnW * 3U)
+        let hasOnTopGlyph = isOnTop && ww > (btnW * 4U)
         let glyphCol = CompositorTheme.ControlGlyph(isFocused)
         let stroke256 = uiScale * 256U
         if hasClose {

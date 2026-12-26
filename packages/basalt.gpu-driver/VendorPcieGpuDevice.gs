@@ -11,6 +11,9 @@ public shared class VendorPcieGpuDevice {
     /// Maximum linear VRAM BAR aperture mapped by Call 13 (64 GB for full ReBAR GPUs).
     private const MaxMappedVramBytes uint64 = 68719476736UL
 
+    /// Practical VRAM mapping cap (256 MB) preventing huge ReBAR BARs from exhausting Ring-0 page tables.
+    private const MaxPracticalVramMapBytes uint64 = 268435456UL
+
     /// Offscreen VRAM byte offset used as the source surface for AMD Radeon hardware 2D GUI engine blits (2 MB).
     private const StagingVramOffset uint64 = 0x00200000UL
 
@@ -95,6 +98,9 @@ public shared class VendorPcieGpuDevice {
     /// True when the active vendor VRAM BAR aperture directly backs the live UEFI GOP framebuffer.
     public var SharesGopAperture bool = false
 
+    /// True when direct AMD Radeon RV100 or Rage128 hardware CRTC programming is active.
+    public var UsesHardwareCrtc bool = false
+
     /// Dynamically mapped virtual base address for the vendor GPU MMIO register BAR.
     private var _mmioVirt uint64 = 0UL
 
@@ -153,6 +159,7 @@ public shared class VendorPcieGpuDevice {
         LastInitError = 0UL
         LastPresentTsc = 0UL
         SharesGopAperture = false
+        UsesHardwareCrtc = false
         _mmioVirt = 0UL
         _vramVirt = 0UL
         _useRadeon2DEngine = false
@@ -181,10 +188,29 @@ public shared class VendorPcieGpuDevice {
             return false
         }
 
-        let clampedVram = if vramSize > MaxMappedVramBytes {
+        var clampedVram = if vramSize > MaxMappedVramBytes {
             MaxMappedVramBytes
         } else {
             vramSize
+        }
+        if clampedVram > MaxPracticalVramMapBytes {
+            var neededBytes = MaxPracticalVramMapBytes
+            if vramPhysBase != 0UL && gopPhysBase >= vramPhysBase && (gopPhysBase - vramPhysBase) < clampedVram {
+                let gopRel = gopPhysBase - vramPhysBase
+                let effStride = if gopStridePixels > 0U {
+                    uint64(gopStridePixels) * 4UL
+                } else {
+                    uint64(gopWidth) * 4UL
+                }
+                let gopBytes = effStride * uint64(gopHeight)
+                let gopEnd = (gopRel + gopBytes + 4095UL) & 0xFFFFFFFFFFFFF000UL
+                if gopEnd > neededBytes {
+                    neededBytes = gopEnd
+                }
+            }
+            if neededBytes < clampedVram {
+                clampedVram = neededBytes
+            }
         }
 
         var mmioVirt uint64 = 0UL
@@ -209,6 +235,7 @@ public shared class VendorPcieGpuDevice {
             (DeviceId == 0x5159U || DeviceId == 0x5046U || DeviceId == 0x5056U) &&
             clampedVram >= 0x00400000UL {
             _useRadeon2DEngine = true
+            UsesHardwareCrtc = true
             _scanoutVramOffset = 0UL
             _scanoutWidth = VulkanCapsuleProtocol.DesktopWidth
             _scanoutHeight = VulkanCapsuleProtocol.DesktopHeight
@@ -382,15 +409,24 @@ public shared class VendorPcieGpuDevice {
                 let srcRow = srcVaddr + (y * stride64) + xByteOff
                 let dstRow = _vramVirt + _scanoutVramOffset + (y * dstStride64) + xByteOff
                 var col uint32 = 0U
-                while col < copyW {
-                    let bgra = SipAbi.ReadU32(srcRow + (uint64(col) * 4UL))
+                while (col + 2U) <= copyW {
+                    let off = uint64(col) * 4UL
+                    let bgra0 = SipAbi.ReadU32(srcRow + off)
+                    let bgra1 = SipAbi.ReadU32(srcRow + off + 4UL)
+                    let rgba0 = (bgra0 & 0xFF00FF00U) | ((bgra0 & 0x00FF0000U) >> 16) | ((bgra0 & 0x000000FFU) << 16)
+                    let rgba1 = (bgra1 & 0xFF00FF00U) | ((bgra1 & 0x00FF0000U) >> 16) | ((bgra1 & 0x000000FFU) << 16)
+                    SipAbi.WriteU64(dstRow + off, (uint64(rgba1) << 32) | uint64(rgba0))
+                    col = col + 2U
+                }
+                if col < copyW {
+                    let off = uint64(col) * 4UL
+                    let bgra = SipAbi.ReadU32(srcRow + off)
                     let rgba = (bgra & 0xFF00FF00U) | ((bgra & 0x00FF0000U) >> 16) | ((bgra & 0x000000FFU) << 16)
-                    SipAbi.WriteU32(dstRow + (uint64(col) * 4UL), rgba)
-                    col = col + 1U
+                    SipAbi.WriteU32(dstRow + off, rgba)
                 }
                 row = row + 1U
             }
-        } else if !SharesGopAperture && dirtyX == 0U && copyW == width {
+        } else if dirtyX == 0U && copyW == width && dstStride64 == stride64 {
             let bandOff = uint64(dirtyY) * stride64
             SipAbi.MemCopy(_vramVirt + _scanoutVramOffset + bandOff, srcVaddr + bandOff, uint64(copyH) * stride64)
         } else {
@@ -476,6 +512,8 @@ public shared class VendorPcieGpuDevice {
     /// Resets vendor GPU mapping references while leaving owned SDK <see cref="PcieDevice"/> disposal to the service handler.
     public func ShutdownHardware() void {
         IsActive = false
+        UsesHardwareCrtc = false
+        SharesGopAperture = false
         _mmioVirt = 0UL
         _vramVirt = 0UL
         MmioMappedBytes = 0UL

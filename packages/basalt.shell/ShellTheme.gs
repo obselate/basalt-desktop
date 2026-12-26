@@ -111,62 +111,13 @@ public class ShellTheme {
         return 0x9805070AU
     }
 
-    /// Draws the geometric Basalt prism symbol with no wordmark at the specified top-left position.
+    /// Draws the three-column angled Basalt mark with no wordmark at the specified top-left position.
     /// @param win Target window surface.
     /// @param x Left pixel coordinate.
     /// @param y Top pixel coordinate.
     /// @param size Square pixel dimension.
-    /// @param color 32-bit B8G8R8A8 prism fill color.
+    /// @param color 32-bit B8G8R8A8 mark fill color.
     public func DrawBasaltSymbol(win BasaltWindow, x int32, y int32, size uint32, color uint32) void {
-        if size < 8U {
-            return
-        }
-        let s = int32(size)
-        let cx = x + (s / 2)
-        let halfTop = s / 4
-        let halfBot = (s * 42) / 100
-        var row int32 = 0
-        while row < s {
-            let py = y + row
-            if py >= 0 && py < int32(win.Height) {
-                var span int32 = 0
-                if row < (s / 3) {
-                    span = (halfTop * (row + 1)) / (s / 3)
-                } else {
-                    let frac = row - (s / 3)
-                    let rem = s - (s / 3)
-                    span = halfTop + (((halfBot - halfTop) * frac) / rem)
-                }
-                let x0 = cx - span
-                let x1 = cx + span
-                if x0 < int32(win.Width) && x1 >= 0 {
-                    let cx0 = if x0 < 0 {
-                        0U
-                    } else {
-                        uint32(x0)
-                    }
-                    let cx1 = if x1 >= int32(win.Width) {
-                        win.Width - 1U
-                    } else {
-                        uint32(x1)
-                    }
-                    if cx1 >= cx0 {
-                        win.FillRect(cx0, uint32(py), (cx1 - cx0) + 1U, 1U, color)
-                    }
-                }
-            }
-            row = row + 1
-        }
-        let cutH = if size >= 16U {
-            size / 8U
-        } else {
-            1U
-        }
-        let cutY = uint32(y + ((s * 62) / 100))
-        let cutX = uint32(x + ((s * 28) / 100))
-        let cutW = uint32((s * 44) / 100)
-        if cutX + cutW < win.Width && cutY + cutH < win.Height {
-            win.FillRect(cutX, cutY, cutW, cutH, PanelBg())
-        }
+        BasaltDesktopIcons.DrawBasaltMark(win, x, y, size, color)
     }
 }

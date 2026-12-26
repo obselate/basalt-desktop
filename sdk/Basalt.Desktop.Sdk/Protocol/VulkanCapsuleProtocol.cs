@@ -47,6 +47,69 @@ namespace Basalt.Desktop.Sdk
         /// <summary>UI.SHELL RPC opcode refreshing and querying live `NET.IP` and optional `SVC.WIFI` status.</summary>
         public const uint ShellOpQueryNetwork = 9U;
 
+        /// <summary>UI.SHELL RPC opcode writing or clearing the shared UTF-8 desktop clipboard buffer (`arg0`=byteLen, `flags`=0 replace / 1 append / 2 clear).</summary>
+        public const uint ShellOpClipboardSet = 10U;
+
+        /// <summary>UI.SHELL RPC opcode reading the shared UTF-8 desktop clipboard buffer (`arg0`=knownSequence; returns RO VMO grant when non-empty and changed).</summary>
+        public const uint ShellOpClipboardGet = 11U;
+
+        /// <summary>UI.SHELL RPC opcode requesting a topmost trusted permission prompt card (`flags`=PermissionKind*, `arg0`=(iconKind &lt;&lt; 32) | winId, `arg1`=packed lengths).</summary>
+        public const uint ShellOpRequestPermission = 12U;
+
+        /// <summary>UI.SHELL RPC opcode polling or cancelling an active permission prompt (`arg0`=promptId, `flags`=0 poll / 1 cancel).</summary>
+        public const uint ShellOpPollPermission = 13U;
+
+        /// <summary>UI.SHELL RPC opcode opening a shell-mediated file or folder picker (`flags`=FilePickerMode*, `arg0`=winId, `arg1`=packed lengths).</summary>
+        public const uint ShellOpOpenFilePicker = 14U;
+
+        /// <summary>UI.SHELL RPC opcode polling or cancelling an active file picker (`arg0`=pickerId, `flags`=0 poll / 1 cancel).</summary>
+        public const uint ShellOpPollFilePicker = 15U;
+
+        /// <summary>Maximum UTF-8 byte capacity of the shared `UI.SHELL` desktop clipboard buffer.</summary>
+        public const uint ClipboardMaxBytes = 2048U;
+
+        /// <summary>Clipboard flag appending staged bytes to the existing clipboard buffer instead of replacing it.</summary>
+        public const uint ClipboardFlagAppend = 1U;
+
+        /// <summary>Clipboard flag clearing the clipboard buffer and advancing its sequence number.</summary>
+        public const uint ClipboardFlagClear = 2U;
+
+        /// <summary>Trusted permission request kind granting read access to a folder scope.</summary>
+        public const uint PermissionKindReadFolder = 1U;
+
+        /// <summary>Trusted permission request kind granting write access to a folder scope.</summary>
+        public const uint PermissionKindWriteFolder = 2U;
+
+        /// <summary>Trusted permission request kind granting read access to a single file.</summary>
+        public const uint PermissionKindReadFile = 3U;
+
+        /// <summary>Trusted permission request kind granting access to a hardware device.</summary>
+        public const uint PermissionKindDeviceAccess = 4U;
+
+        /// <summary>Trusted permission request kind granting outbound network access.</summary>
+        public const uint PermissionKindNetworkAccess = 5U;
+
+        /// <summary>Shell file picker mode allowing the user to select a single regular file.</summary>
+        public const uint FilePickerModeOpenFile = 1U;
+
+        /// <summary>Shell file picker mode allowing the user to select a directory.</summary>
+        public const uint FilePickerModeSelectFolder = 2U;
+
+        /// <summary>Prompt or picker poll flag cancelling the active request belonging to the calling client.</summary>
+        public const uint PromptOpCancel = 1U;
+
+        /// <summary>Prompt or picker state indicating the user has not yet responded.</summary>
+        public const uint PromptStatePending = 1U;
+
+        /// <summary>Prompt or picker state indicating the user approved access or confirmed a selection.</summary>
+        public const uint PromptStateAllowed = 2U;
+
+        /// <summary>Prompt or picker state indicating the user explicitly denied access.</summary>
+        public const uint PromptStateDenied = 3U;
+
+        /// <summary>Prompt or picker state indicating the request was cancelled or dismissed.</summary>
+        public const uint PromptStateCancelled = 4U;
+
         /// <summary>GPU backend identifier indicating live hardware virtio-gpu-pci under Intel VT-d DMA and MSI-X.</summary>
         public const uint GpuBackendVirtioVtd = 1U;
 
@@ -488,6 +551,9 @@ namespace Basalt.Desktop.Sdk
         /// <summary>Compositor event kind requesting a liveness pong echo from a window owner (Param0 = nonce).</summary>
         public const uint CompEventPing = 17U;
 
+        /// <summary>Compositor event kind notifying a window owner of an active theme preset change (Param0 = themeId).</summary>
+        public const uint CompEventThemeChanged = 18U;
+
         /// <summary>Shell action toggling the Start panel over Open Edge.</summary>
         public const uint ShellActionToggleStart = 1U;
 
@@ -523,6 +589,9 @@ namespace Basalt.Desktop.Sdk
 
         /// <summary>Shell action signalling a change to window list membership, state, or pin assignment.</summary>
         public const uint ShellActionWindowListChanged = 12U;
+
+        /// <summary>Shell action signalling a live display geometry or HiDPI scale change (Param1 = (height &lt;&lt; 16) | width, Param2 = uiScale).</summary>
+        public const uint ShellActionDisplayChanged = 13U;
 
         /// <summary>Magic signature validating an initialized 4 KB UI.COMP SPSC client event ring VMO.</summary>
         public const ulong CompEventRingMagic = 0xBA5A174556454E54UL;

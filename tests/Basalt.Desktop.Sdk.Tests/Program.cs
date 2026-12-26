@@ -24,6 +24,11 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyPrivilegeApiSplit();
                 VerifyCanvasAlphaBlendingAndShapes();
                 VerifyCompleteAsciiFontAndText();
+                VerifyVectorPrimitivesAndIcons();
+                VerifyThemeSyncModels();
+                VerifyWallpaperRenderer();
+                VerifyTrack4Contracts();
+                VerifyDamageTracker();
                 Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
                 return 0;
             }
@@ -266,6 +271,8 @@ namespace Basalt.Desktop.Sdk.Tests
 
             Assert(BasaltDesktopWire.CenterCoord(1024U, 420U) == 302U, "CenterCoord normal mismatch");
             Assert(BasaltDesktopWire.CenterCoord(300U, 420U) == 0U, "CenterCoord underflow clamp mismatch");
+            Assert(BasaltDesktopWire.TitleBarHeight(1U) == 26U && BasaltDesktopWire.TitleBarHeight(2U) == 52U, "TitleBarHeight mismatch");
+            Assert(BasaltDesktopWire.SharedTitleBarLeftInset(1U) == 26U && BasaltDesktopWire.SharedTitleBarRightInset(1U) == 76U && BasaltDesktopWire.SharedTitleBarRightInset(2U, hasAlwaysOnTop: true) == 200U, "SharedTitleBar insets mismatch");
 
             ulong tagStr = BasaltDesktopWire.ComputeAppGroupTag("Basalt.Files");
             byte[] tagBytes = Encoding.ASCII.GetBytes("basalt.files");
@@ -275,6 +282,9 @@ namespace Basalt.Desktop.Sdk.Tests
             Assert(BasaltDesktopWire.ComputeAppGroupTag("") == 0UL, "Empty ComputeAppGroupTag must be 0");
 
             BasaltDesktopWire.PackTitleAscii("Code", out ulong w0, out ulong w1);
+            byte[] wsSlice = Encoding.ASCII.GetBytes("xxCode!");
+            BasaltDesktopWire.PackTitleAscii(wsSlice, 2, 4, out ulong sw0, out ulong sw1);
+            Assert(sw0 == w0 && sw1 == w1, "PackTitleAscii byte[] overload mismatch");
             var ws = BasaltWorkspaceInfo.FromRpcReply(
                 new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(5U, 3U), VulkanCapsuleProtocol.PackU32Pair(12U, 1U), w0, w1),
                 out uint wsTotal);
@@ -406,30 +416,302 @@ namespace Basalt.Desktop.Sdk.Tests
             }
 
             Assert(BasaltDesktopCanvas.MeasureTextWidth((string)null) == 0U && BasaltDesktopCanvas.MeasureTextWidth(string.Empty) == 0U, "Empty text width must be 0");
-            Assert(BasaltDesktopCanvas.MeasureTextWidth("A", scale: 1U) == 5U, "Single char width at 1x must be 5");
-            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 1U) == 11U, "Two chars width at 1x must be 11");
-            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 2U) == 22U, "Two chars width at 2x must be 22");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth(1, scale: 1U) == 5U, "Legacy char-count width at 1x must be 5");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth(2, scale: 1U) == 11U, "Legacy char-count width at 1x must be 11");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("i", scale: 1U) < BasaltDesktopCanvas.MeasureTextWidth("W", scale: 1U), "Proportional UI font must give 'i' narrower advance than 'W'");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("0", scale: 1U) == BasaltDesktopCanvas.MeasureTextWidth("1", scale: 1U), "UI font digits must use tabular uniform advance");
+            Assert(BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 2U) >= (BasaltDesktopCanvas.MeasureTextWidth("AB", scale: 1U) * 2U) - 2U, "2x UI font advance must scale cleanly");
 
-            string sample = "+>a#%";
-            uint[] fromString = new uint[64 * 16];
-            uint[] fromArray = new uint[64 * 16];
-            uint[] fromSpan = new uint[64 * 16];
-            byte[] sampleBytes = Encoding.ASCII.GetBytes(sample);
-            BasaltDesktopCanvas.DrawTextAa(fromString, 64U, 16U, 2, 2, sample, 0xFFFFFFFFU, scale: 1U);
-            BasaltDesktopCanvas.DrawTextAa(fromArray, 64U, 16U, 2, 2, sampleBytes, 0, sampleBytes.Length, 0xFFFFFFFFU, scale: 1U);
-            BasaltDesktopCanvas.DrawTextAa(fromSpan, 64U, 16U, 2, 2, (ReadOnlySpan<byte>)sampleBytes, 0xFFFFFFFFU, scale: 1U);
+            for (uint g = 0U; g < BasaltUiFont.GlyphCount; g++)
+            {
+                if (g == 0U || g == 95U || g == 108U)
+                {
+                    continue;
+                }
+                BasaltUiFont.GlyphMetrics m1 = BasaltUiFont.GetMetrics((int)g, 1U);
+                BasaltUiFont.GlyphMetrics m2 = BasaltUiFont.GetMetrics((int)g, 2U);
+                Assert(m1.Width > 0U && m1.Height > 0U && m1.Advance > 0U, $"Missing 1x BasaltUiFont glyph {g}");
+                Assert(m2.Width > 0U && m2.Height > 0U && m2.Advance > 0U, $"Missing 2x BasaltUiFont glyph {g}");
+            }
+            Assert(BasaltUiFont.MapCodePoint(0x2014U) == 192 && BasaltUiFont.MapCodePoint(0x2192U) == 199 && BasaltUiFont.MapCodePoint(0x2713U) == 201, "UI symbol code point mapping mismatch");
+
+            string sample = "Café \u2014 Files \u2192 100%";
+            uint[] fromString = new uint[220 * 24];
+            uint[] fromArray = new uint[220 * 24];
+            uint[] fromSpan = new uint[220 * 24];
+            byte[] sampleBytes = Encoding.UTF8.GetBytes(sample);
+            BasaltDesktopCanvas.DrawTextAa(fromString, 220U, 24U, 4, 6, sample, 0xFFFFFFFFU, scale: 1U);
+            BasaltDesktopCanvas.DrawTextAa(fromArray, 220U, 24U, 4, 6, sampleBytes, 0, sampleBytes.Length, 0xFFFFFFFFU, scale: 1U);
+            BasaltDesktopCanvas.DrawTextAa(fromSpan, 220U, 24U, 4, 6, (ReadOnlySpan<byte>)sampleBytes, 0xFFFFFFFFU, scale: 1U);
 
             int nonZero = 0;
             for (int i = 0; i < fromString.Length; i++)
             {
-                Assert(fromString[i] == fromArray[i] && fromString[i] == fromSpan[i], $"DrawTextAa overload mismatch at pixel {i}");
+                Assert(fromString[i] == fromArray[i] && fromString[i] == fromSpan[i], $"DrawTextAa UTF-8 overload mismatch at pixel {i}");
                 if (fromString[i] != 0U)
                 {
                     nonZero++;
                 }
             }
-            Assert(nonZero > 30, $"Punctuation + lowercase DrawTextAa over transparent canvas emitted too few pixels ({nonZero})");
+            Assert(nonZero > 120, $"Proportional UTF-8 DrawTextAa emitted too few pixels ({nonZero})");
             Assert(fromString[0] == 0U, "Untouched transparent background pixel must stay alpha 0");
+        }
+
+        /// <summary>Verifies integer vector primitives, Basalt three-column mark coverage, package icon resolution, all 8 app icons, and all 26 line glyphs.</summary>
+        private static void VerifyVectorPrimitivesAndIcons()
+        {
+            uint[] canvas = new uint[40 * 40];
+            BasaltDesktopCanvas.FillCircle(canvas, 40U, 40U, 20, 20, 10U, 2U, 0xFF204080U, 0xFFFFFFFFU);
+            Assert(canvas[0] == 0U, "FillCircle corner must remain transparent");
+            Assert(canvas[(20 * 40) + 20] == 0xFF204080U, "FillCircle center fill mismatch");
+            Assert(canvas[(20 * 40) + 11] == 0xFFFFFFFFU, "FillCircle border ring mismatch");
+
+            Array.Clear(canvas, 0, canvas.Length);
+            BasaltDesktopCanvas.DrawLineAa(canvas, 40U, 40U, 4, 4, 35, 35, 512U, 0xFFD97736U);
+            Assert(canvas[(20 * 40) + 20] != 0U && canvas[39] == 0U, "DrawLineAa diagonal pixels mismatch");
+
+            Array.Clear(canvas, 0, canvas.Length);
+            BasaltDesktopCanvas.DrawCircleStrokeAa(canvas, 40U, 40U, 20, 20, 10U * 256U, 512U, 0xFFFFFFFFU);
+            Assert(canvas[(20 * 40) + 20] == 0U && canvas[(20 * 40) + 10] != 0U, "DrawCircleStrokeAa ring mismatch");
+
+            Array.Clear(canvas, 0, canvas.Length);
+            BasaltDesktopCanvas.FillConvexQuadAa(canvas, 40U, 40U, 8, 8, 32, 6, 32, 34, 8, 30, 0xFFF1F3F5U);
+            Assert(canvas[(20 * 40) + 20] == 0xFFF1F3F5U && canvas[0] == 0U, "FillConvexQuadAa interior/corner mismatch");
+
+            Assert(BasaltDesktopIcons.ResolveAppIcon("Basalt.Files") == BasaltAppIconKind.Files, "ResolveAppIcon Files mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.terminal") == BasaltAppIconKind.Terminal, "ResolveAppIcon Terminal mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.sysmon") == BasaltAppIconKind.Monitor, "ResolveAppIcon Monitor mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.settings") == BasaltAppIconKind.Settings, "ResolveAppIcon Settings mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.notes") == BasaltAppIconKind.Notes, "ResolveAppIcon Notes mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.photos") == BasaltAppIconKind.Photos, "ResolveAppIcon Photos mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("basalt.calculator") == BasaltAppIconKind.Calculator, "ResolveAppIcon Calculator mismatch");
+            Assert(BasaltDesktopIcons.ResolveAppIcon("vendor.unknown") == BasaltAppIconKind.Generic, "ResolveAppIcon Generic fallback mismatch");
+            byte[] idBytes = Encoding.ASCII.GetBytes("BASALT.SYSMON");
+            Assert(BasaltDesktopIcons.ResolveAppIcon(idBytes, 0, idBytes.Length) == BasaltAppIconKind.Monitor, "ResolveAppIcon byte[] mismatch");
+
+            uint[] mark = new uint[32 * 32];
+            BasaltDesktopIcons.DrawBasaltMark(mark, 32U, 32U, 0, 0, 32U, 0xFFD97736U);
+            int markNonZero = 0;
+            for (int i = 0; i < mark.Length; i++)
+            {
+                if (mark[i] != 0U)
+                {
+                    markNonZero++;
+                }
+            }
+            Assert(markNonZero > 200 && mark[0] == 0U, $"Basalt mark coverage unexpected ({markNonZero})");
+            Assert(BasaltDesktopIcons.SampleBasaltMarkCoverage(15U, 15U, 32U) == 255U, "Center column of Basalt mark must be opaque");
+            Assert(BasaltDesktopIcons.SampleBasaltMarkCoverage(10U, 15U, 32U) == 0U, "Gap between Basalt mark columns must be transparent");
+
+            ulong[] appChecksums = new ulong[8];
+            uint[] iconBuf = new uint[36 * 36];
+            for (uint k = 0U; k < 8U; k++)
+            {
+                Array.Clear(iconBuf, 0, iconBuf.Length);
+                BasaltDesktopIcons.DrawAppIcon(iconBuf, 36U, 36U, 0, 0, 36U, (BasaltAppIconKind)k);
+                int lit = 0;
+                ulong hash = 14695981039346656037UL;
+                for (int i = 0; i < iconBuf.Length; i++)
+                {
+                    if (iconBuf[i] != 0U)
+                    {
+                        lit++;
+                    }
+                    hash = (hash ^ iconBuf[i]) * 1099511628211UL;
+                }
+                Assert(lit > 300, $"App icon {k} emitted too few pixels ({lit})");
+                Assert(iconBuf[0] == 0U, $"App icon {k} top-left corner must stay transparent");
+                for (uint prev = 0U; prev < k; prev++)
+                {
+                    Assert(appChecksums[prev] != hash, $"App icon {k} collided with icon {prev}");
+                }
+                appChecksums[k] = hash;
+            }
+
+            ulong[] glyphChecksums = new ulong[27];
+            uint[] glyphBuf = new uint[24 * 24];
+            for (uint g = 0U; g < 27U; g++)
+            {
+                Array.Clear(glyphBuf, 0, glyphBuf.Length);
+                BasaltDesktopIcons.DrawGlyph(glyphBuf, 24U, 24U, 0, 0, 24U, (BasaltGlyphKind)g, 0xFFF1F3F5U);
+                int lit = 0;
+                ulong hash = 14695981039346656037UL;
+                for (int i = 0; i < glyphBuf.Length; i++)
+                {
+                    if (glyphBuf[i] != 0U)
+                    {
+                        lit++;
+                    }
+                    hash = (hash ^ glyphBuf[i]) * 1099511628211UL;
+                }
+                Assert(lit > 20, $"Line glyph {g} emitted too few pixels ({lit})");
+                glyphChecksums[g] = hash;
+            }
+            Assert(glyphChecksums[(int)BasaltGlyphKind.Bell] != glyphChecksums[(int)BasaltGlyphKind.Power], "Distinct glyphs must differ");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDesktopTheme"/> presets, out-of-range fallback, light/dark contrast, geometry unpacking, and theme event accessors.</summary>
+        private static void VerifyThemeSyncModels()
+        {
+            BasaltDesktopTheme slate = BasaltDesktopTheme.FromId(VulkanCapsuleProtocol.CompThemeSlateDark);
+            BasaltDesktopTheme indigo = BasaltDesktopTheme.FromId(VulkanCapsuleProtocol.CompThemeMidnightIndigo);
+            BasaltDesktopTheme light = BasaltDesktopTheme.FromId(VulkanCapsuleProtocol.CompThemeGraphiteLight);
+            BasaltDesktopTheme fallback = BasaltDesktopTheme.FromId(99U);
+
+            Assert(fallback.ThemeId == VulkanCapsuleProtocol.CompThemeSlateDark && fallback.WindowBg == slate.WindowBg, "Out-of-range theme must fall back to Slate Dark");
+            Assert(!slate.IsLight && !indigo.IsLight && light.IsLight, "IsLight preset flags mismatch");
+            Assert(slate.WindowBg != indigo.WindowBg && slate.WindowBg != light.WindowBg && indigo.WindowBg != light.WindowBg, "Theme window backgrounds must differ");
+            Assert((slate.TextPrimary & 0x00FFFFFFU) > (slate.WindowBg & 0x00FFFFFFU), "Dark theme text must be brighter than background");
+            Assert((light.TextPrimary & 0x00FFFFFFU) < (light.WindowBg & 0x00FFFFFFU), "Light theme text must be darker than background");
+            Assert(light.TerminalText != light.TerminalBg && slate.TerminalText != slate.TerminalBg, "Terminal colors must contrast");
+
+            ulong res1 = VulkanCapsuleProtocol.PackU32Pair(2U, VulkanCapsuleProtocol.CompThemeGraphiteLight);
+            var geom = BasaltDesktopGeometry.FromRpcReply(new RpcReply(0, VulkanCapsuleProtocol.PackU32Pair(1920U, 1080U), res1, 0UL, 5UL));
+            Assert(geom.UiScale == 2U && geom.ActiveTheme == VulkanCapsuleProtocol.CompThemeGraphiteLight, "Geometry UiScale/ActiveTheme unpack mismatch");
+
+            var themeEv = new BasaltWindowEvent(5U, VulkanCapsuleProtocol.CompEventThemeChanged, VulkanCapsuleProtocol.CompThemeMidnightIndigo, 0U, 0U, 0U, 999UL);
+            Assert(themeEv.HasEvent && themeEv.ThemeId == VulkanCapsuleProtocol.CompThemeMidnightIndigo, "ThemeChanged event accessor mismatch");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDesktopWallpaper"/> renders deterministic, opaque, non-uniform output distinct across all three themes.</summary>
+        private static void VerifyWallpaperRenderer()
+        {
+            const uint wpW = 160U;
+            const uint wpH = 90U;
+            uint[] bufA = new uint[wpW * wpH];
+            uint[] bufB = new uint[wpW * wpH];
+            ulong[] hashes = new ulong[3];
+
+            for (uint t = 0U; t < 3U; t++)
+            {
+                BasaltDesktopWallpaper.Render(bufA, wpW, wpH, t);
+                BasaltDesktopWallpaper.Render(bufB, wpW, wpH, t);
+                ulong hash = 14695981039346656037UL;
+                uint first = bufA[0];
+                bool varied = false;
+                for (int i = 0; i < bufA.Length; i++)
+                {
+                    Assert(bufA[i] == bufB[i], $"Wallpaper render not deterministic for theme {t}");
+                    Assert((bufA[i] >> 24) == 0xFFU, $"Wallpaper pixel alpha must be 0xFF for theme {t}");
+                    if (bufA[i] != first)
+                    {
+                        varied = true;
+                    }
+                    hash = (hash ^ bufA[i]) * 1099511628211UL;
+                }
+                Assert(varied, $"Wallpaper output must not be solid uniform for theme {t}");
+                for (uint prev = 0U; prev < t; prev++)
+                {
+                    Assert(hashes[prev] != hash, $"Wallpaper theme {t} collided with theme {prev}");
+                }
+                hashes[t] = hash;
+            }
+        }
+
+        /// <summary>Verifies Track 4 clipboard, trusted permission prompt, and file picker protocol constants, length packing, models, shield glyph, and privilege isolation.</summary>
+        private static void VerifyTrack4Contracts()
+        {
+            Assert(VulkanCapsuleProtocol.ShellOpClipboardSet == 10U && VulkanCapsuleProtocol.ShellOpClipboardGet == 11U, "Clipboard opcode mismatch");
+            Assert(VulkanCapsuleProtocol.ShellOpRequestPermission == 12U && VulkanCapsuleProtocol.ShellOpPollPermission == 13U, "Permission opcode mismatch");
+            Assert(VulkanCapsuleProtocol.ShellOpOpenFilePicker == 14U && VulkanCapsuleProtocol.ShellOpPollFilePicker == 15U, "File picker opcode mismatch");
+
+            ulong permPacked = BasaltDesktopWire.PackPermissionPayloadLengths(12U, 24U, 64U);
+            BasaltDesktopWire.UnpackPermissionPayloadLengths(permPacked, out uint appLen, out uint pkgLen, out uint tgtLen);
+            Assert(appLen == 12U && pkgLen == 24U && tgtLen == 64U, "Permission length pack round-trip mismatch");
+
+            ulong pickPacked = BasaltDesktopWire.PackPickerPayloadLengths(19U, 31U);
+            BasaltDesktopWire.UnpackPickerPayloadLengths(pickPacked, out uint titleLen, out uint startLen);
+            Assert(titleLen == 19U && startLen == 31U, "File picker length pack round-trip mismatch");
+
+            var permPending = BasaltPermissionResult.FromRpcReply(new RpcReply(0, 7UL, VulkanCapsuleProtocol.PromptStatePending, 0UL, 0UL));
+            var permAllow = BasaltPermissionResult.FromRpcReply(new RpcReply(0, 7UL, VulkanCapsuleProtocol.PromptStateAllowed, 0UL, 0UL));
+            var permDeny = BasaltPermissionResult.FromRpcReply(new RpcReply(0, 7UL, VulkanCapsuleProtocol.PromptStateDenied, 0UL, 0UL));
+            Assert(permPending.PromptId == 7U && permPending.IsPending && !permPending.IsAllowed, "Permission pending decode mismatch");
+            Assert(permAllow.IsAllowed && !permAllow.IsDenied && permDeny.IsDenied && !permDeny.IsCancelled, "Permission allow/deny decode mismatch");
+
+            var pickRes = new BasaltFilePickerResult(3U, VulkanCapsuleProtocol.PromptStateAllowed, 14);
+            Assert(pickRes.PickerId == 3U && pickRes.IsSelected && !pickRes.IsPending && pickRes.SelectedPathLength == 14, "File picker result mismatch");
+
+            Type shellType = typeof(BasaltShellClient);
+            Type desktopType = typeof(BasaltDesktopSession);
+            string[] shellMethods =
+            [
+                "SetClipboardText",
+                "ClearClipboard",
+                "GetClipboardText",
+                "BeginPermissionRequest",
+                "PollPermissionRequest",
+                "BeginFilePicker",
+                "PollFilePicker"
+            ];
+            MethodInfo[] shellMethodsList = shellType.GetMethods(BindingFlags.Public | BindingFlags.Instance);
+            foreach (string name in shellMethods)
+            {
+                bool found = false;
+                for (int i = 0; i < shellMethodsList.Length; i++)
+                {
+                    if (shellMethodsList[i].Name == name)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                Assert(found, $"BasaltShellClient missing {name}");
+                Assert(desktopType.GetMethod(name) == null, $"BasaltDesktopSession must not expose {name}");
+            }
+
+            uint[] shieldBuf = new uint[24 * 24];
+            BasaltDesktopIcons.DrawGlyph(shieldBuf, 24U, 24U, 0, 0, 24U, BasaltGlyphKind.Shield, 0xFFD97736U);
+            int shieldLit = 0;
+            for (int i = 0; i < shieldBuf.Length; i++)
+            {
+                if (shieldBuf[i] != 0U)
+                {
+                    shieldLit++;
+                }
+            }
+            Assert(shieldLit > 40 && shieldBuf[0] == 0U, $"Shield glyph pixel coverage unexpected ({shieldLit})");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDamageTracker"/> disjoint retention, coalescing, containment suppression, overflow merging, full-screen promotion, and per-buffer independence.</summary>
+        private static void VerifyDamageTracker()
+        {
+            var tracker = new BasaltDamageTracker();
+            tracker.Reset(1000U, 1000U);
+
+            tracker.MarkRect(10U, 10U, 50U, 50U);
+            tracker.MarkRect(900U, 900U, 940U, 940U);
+            Assert(tracker.GetRectCount(0) == 2 && !tracker.IsFullScreen(0), "Disjoint rects must remain separate");
+            tracker.GetUnionBounds(0, out uint ux0, out uint uy0, out uint ux1, out uint uy1, out ulong sumArea);
+            ulong unionArea = (ulong)(ux1 - ux0) * (ulong)(uy1 - uy0);
+            Assert(sumArea == 3200UL && sumArea < unionArea, "Disjoint union/sum area mismatch");
+
+            tracker.MarkRect(20U, 20U, 40U, 40U);
+            Assert(tracker.GetRectCount(0) == 2, "Contained rect must be suppressed");
+
+            tracker.MarkRect(60U, 15U, 100U, 55U);
+            Assert(tracker.GetRectCount(0) == 2, "Adjacent rect within 16 px margin must coalesce");
+            tracker.GetRect(0, 0, out uint ax0, out uint ay0, out uint ax1, out uint ay1);
+            tracker.GetRect(0, 1, out uint bx0, out uint by0, out uint bx1, out uint by1);
+            bool foundMerged = (ax0 == 10U && ay0 == 10U && ax1 == 100U && ay1 == 55U) ||
+                               (bx0 == 10U && by0 == 10U && bx1 == 100U && by1 == 55U);
+            Assert(foundMerged, "Coalesced adjacent rect bounds mismatch");
+
+            tracker.ClearBuffer(0);
+            Assert(tracker.GetRectCount(0) == 0 && tracker.GetRectCount(1) == 2, "ClearBuffer(0) must leave buffer 1 intact");
+
+            tracker.Reset(1000U, 1000U);
+            for (uint i = 0U; i < 10U; i++)
+            {
+                uint x = i * 100U;
+                tracker.MarkRect(x, 0U, x + 40U, 40U);
+            }
+            Assert(tracker.GetRectCount(0) == BasaltDamageTracker.MaxRectsPerBuffer, "Overflow must stay bounded at MaxRectsPerBuffer");
+            Assert(!tracker.IsFullScreen(0), "Small overflow strips must not force full-screen");
+
+            tracker.Reset(1000U, 1000U);
+            tracker.MarkRect(0U, 0U, 1000U, 800U);
+            Assert(tracker.IsFullScreen(0) && tracker.GetRectCount(0) == 1, "80% area must promote to full-screen");
         }
 
         /// <summary>Asserts a Boolean invariant and throws on failure.</summary>

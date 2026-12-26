@@ -61,6 +61,21 @@ public class ShellSessionController {
     /// Opt-in session restore checklist view instance.
     private var _restore SessionRestoreView
 
+    /// Topmost trusted permission request prompt view instance.
+    private var _trustedPrompt TrustedPromptView
+
+    /// Shell-mediated file and folder picker dialog view instance.
+    private var _filePicker FilePickerView
+
+    /// Shared UTF-8 desktop clipboard byte buffer (`ClipboardMaxBytes`).
+    private var _clipBuf[]uint8 = [2048]uint8{}
+
+    /// Valid byte length stored in <see cref="_clipBuf"/>.
+    private var _clipLen int32 = 0
+
+    /// Monotonic generation sequence incremented on every clipboard write or clear.
+    private var _clipSeq uint32 = 0U
+
     /// Active `UI.COMP` desktop session, or nil while disconnected/reconnecting.
     private var _desktop BasaltDesktopSession? = nil
 
@@ -69,6 +84,9 @@ public class ShellSessionController {
 
     /// Active `SUP.DIR` session owned by `BasaltServiceHost`.
     private var _dir ServiceSession? = nil
+
+    /// Scoped `UI.SHELL` filesystem facade used by the shell file picker.
+    private var _appFs BasaltFs? = nil
 
     /// Calibrated platform monotonic TSC frequency in Hertz.
     private var _tscHz uint64 = 2000000000UL
@@ -113,6 +131,8 @@ public class ShellSessionController {
         _windowMenu = WindowMenuView(theme, catalog)
         _recovery = RecoveryOverlayView(theme, catalog, openEdge)
         _restore = SessionRestoreView(theme, placements)
+        _trustedPrompt = TrustedPromptView(theme)
+        _filePicker = FilePickerView(theme)
     }
 
     /// Connects to `UI.COMP`, loads persisted state, initializes Open Edge, and configures tickless scheduling.
@@ -132,6 +152,8 @@ public class ShellSessionController {
             return false
         }
         _dir = dir
+        _appFs = host.AppFs
+        _filePicker.SetFilesystem(host.AppFs)
         Catalog.Initialize(host.AppFs, dir, _tscHz)
         Placements.Initialize(host.AppFs)
         Placements.LoadPendingSession()
@@ -144,7 +166,7 @@ public class ShellSessionController {
         return true
     }
 
-    /// Returns the Shell overlay state bitmask (`bit0`=Open Edge, `bit1`=Start, `bit2`=Switcher, `bit3`=Workspaces, `bit5`=Revealed over max, `bit6`=Recovery, `bit7`=Session Restore, `bit8`=Open Edge mode).
+    /// Returns the Shell overlay state bitmask (`bit0`=Open Edge, `bit1`=Start, `bit2`=Switcher, `bit3`=Workspaces, `bit4`=File Picker, `bit5`=Revealed over max, `bit6`=Recovery, `bit7`=Session Restore, `bit8`=Open Edge mode, `bit9`=Trusted Prompt).
     /// @returns Active Shell state bitmask.
     public func OpenWindowMask() uint32 {
         var mask uint32 = 256U
@@ -160,6 +182,9 @@ public class ShellSessionController {
         if _workspaces.WorkspaceWindow != nil {
             mask = mask | 8U
         }
+        if _filePicker.PickerWindow != nil {
+            mask = mask | 16U
+        }
         if _openEdge.IsRevealedOverMax {
             mask = mask | 32U
         }
@@ -168,6 +193,9 @@ public class ShellSessionController {
         }
         if _restore.RestoreWindow != nil {
             mask = mask | 128U
+        }
+        if _trustedPrompt.PromptWindow != nil {
+            mask = mask | 512U
         }
         return mask
     }
@@ -286,6 +314,137 @@ public class ShellSessionController {
                     r1 = (wifiVal << 32) | uint64(Catalog.WifiState)
                 }
             }
+        } else if op == VulkanCapsuleProtocol.ShellOpClipboardSet {
+            if !hasWindowCap {
+                status = SipServiceProtocol.RpcErrDenied
+            } else {
+                status = HandleClipboardSet(request.ClientRingAddress, request.Flags, uint32(a0 & 0xFFFFFFFFUL))
+                r0 = uint64(_clipSeq)
+                r1 = uint64(_clipLen)
+            }
+        } else if op == VulkanCapsuleProtocol.ShellOpClipboardGet {
+            if !hasWindowCap {
+                status = SipServiceProtocol.RpcErrDenied
+            } else {
+                status = HandleClipboardGet(
+                    request.ClientSlot,
+                    request.ClientEndpoint,
+                    uint32(a0 & 0xFFFFFFFFUL),
+                    out r0,
+                    out r1,
+                    out r2
+                )
+            }
+        } else if op == VulkanCapsuleProtocol.ShellOpRequestPermission {
+            if !hasWindowCap {
+                status = SipServiceProtocol.RpcErrDenied
+            } else {
+                let desktop BasaltDesktopSession? = _desktop
+                let control BasaltShellControlSession? = _control
+                if desktop == nil || control == nil {
+                    status = SipServiceProtocol.RpcErrPeerClosed
+                } else {
+                    var appNameLen uint32 = 0U
+                    var pkgIdLen uint32 = 0U
+                    var targetPathLen uint32 = 0U
+                    BasaltDesktopWire.UnpackPermissionPayloadLengths(
+                        a1,
+                        out appNameLen,
+                        out pkgIdLen,
+                        out targetPathLen
+                    )
+                    let iconKind = BasaltAppIconKind(uint32(a0 >> 32))
+                    var promptId uint32 = 0U
+                    status = _trustedPrompt.Open(
+                        desktop,
+                        control,
+                        DeskWidth,
+                        DeskHeight,
+                        UiScale,
+                        request.ClientSlot,
+                        request.Flags,
+                        iconKind,
+                        request.ClientRingAddress,
+                        appNameLen,
+                        pkgIdLen,
+                        targetPathLen,
+                        out promptId
+                    )
+                    r0 = uint64(promptId)
+                    r1 = if status == SipServiceProtocol.RpcOk {
+                        uint64(VulkanCapsuleProtocol.PromptStatePending)
+                    } else {
+                        0UL
+                    }
+                }
+            }
+        } else if op == VulkanCapsuleProtocol.ShellOpPollPermission {
+            if !hasWindowCap {
+                status = SipServiceProtocol.RpcErrDenied
+            } else {
+                let promptId = uint32(a0 & 0xFFFFFFFFUL)
+                var pState uint32 = 0U
+                status = _trustedPrompt.PollResult(
+                    request.ClientSlot,
+                    promptId,
+                    (request.Flags & VulkanCapsuleProtocol.PromptOpCancel) != 0U,
+                    out pState
+                )
+                r0 = uint64(promptId)
+                r1 = uint64(pState)
+            }
+        } else if op == VulkanCapsuleProtocol.ShellOpOpenFilePicker {
+            if !hasWindowCap {
+                status = SipServiceProtocol.RpcErrDenied
+            } else {
+                let desktop BasaltDesktopSession? = _desktop
+                let control BasaltShellControlSession? = _control
+                if desktop == nil || control == nil {
+                    status = SipServiceProtocol.RpcErrPeerClosed
+                } else {
+                    var titleLen uint32 = 0U
+                    var startLen uint32 = 0U
+                    BasaltDesktopWire.UnpackPickerPayloadLengths(a1, out titleLen, out startLen)
+                    var pickerId uint32 = 0U
+                    status = _filePicker.Open(
+                        desktop,
+                        control,
+                        DeskWidth,
+                        DeskHeight,
+                        UiScale,
+                        request.ClientSlot,
+                        request.Flags,
+                        request.ClientRingAddress,
+                        titleLen,
+                        startLen,
+                        out pickerId
+                    )
+                    r0 = uint64(pickerId)
+                    r1 = if status == SipServiceProtocol.RpcOk {
+                        uint64(VulkanCapsuleProtocol.PromptStatePending)
+                    } else {
+                        0UL
+                    }
+                }
+            }
+        } else if op == VulkanCapsuleProtocol.ShellOpPollFilePicker {
+            if !hasWindowCap {
+                status = SipServiceProtocol.RpcErrDenied
+            } else {
+                let pickerId = uint32(a0 & 0xFFFFFFFFUL)
+                var pkState uint32 = 0U
+                status = _filePicker.PollResult(
+                    request.ClientSlot,
+                    pickerId,
+                    (request.Flags & VulkanCapsuleProtocol.PromptOpCancel) != 0U,
+                    out pkState
+                )
+                r0 = uint64(pickerId)
+                r1 = uint64(pkState)
+                if status == SipServiceProtocol.RpcOk && pkState == VulkanCapsuleProtocol.PromptStateAllowed {
+                    status = DeliverFilePickerPath(request.ClientSlot, request.ClientEndpoint, out r2, out r3)
+                }
+            }
         } else {
             status = SipServiceProtocol.RpcErrInvalid
         }
@@ -382,8 +541,9 @@ public class ShellSessionController {
                 _workspaces.Close()
             } else {
                 _startPanel.Close()
+                _openEdge.IsStartOpen = false
                 Catalog.RefreshWindows(control, _activeWs)
-                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
+                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale, FocusedWinId)
             }
             return SipServiceProtocol.RpcOk
         }
@@ -452,9 +612,11 @@ public class ShellSessionController {
         return didWork
     }
 
-    /// Reclaims any active server-allocated snapshot VMO retained for disconnected <paramref name="clientSlot"/>.
+    /// Reclaims any active server-allocated snapshot VMO or prompt/picker state retained for disconnected <paramref name="clientSlot"/>.
     /// @param clientSlot Zero-based disconnected client session slot.
     public func OnClientDisconnected(clientSlot int32) void {
+        _trustedPrompt.OnClientDisconnected(clientSlot)
+        _filePicker.OnClientDisconnected(clientSlot)
         RevokeClientSnapshotVmo(clientSlot)
     }
 
@@ -581,6 +743,8 @@ public class ShellSessionController {
             _eventWakeHandle = 0UL
         }
         _recovery.Close()
+        _trustedPrompt.Close()
+        _filePicker.Close()
         _restore.Close()
         _windowMenu.Close()
         _workspaces.Close()
@@ -629,6 +793,12 @@ public class ShellSessionController {
         }
         if _recovery.OverlayWindow != nil {
             _recovery.Render()
+        }
+        if _trustedPrompt.PromptWindow != nil {
+            _trustedPrompt.Render()
+        }
+        if _filePicker.PickerWindow != nil {
+            _filePicker.Render()
         }
         if _restore.RestoreWindow != nil {
             _restore.Render()
@@ -680,6 +850,18 @@ public class ShellSessionController {
                 needEdgeRedraw = true
                 return
             }
+            let tp BasaltWindow? = _trustedPrompt.PromptWindow
+            if tp != nil && ev.WindowId == tp.WindowId {
+                let _ = _trustedPrompt.HandleClick(ev.X, ev.Y)
+                needEdgeRedraw = true
+                return
+            }
+            let fp BasaltWindow? = _filePicker.PickerWindow
+            if fp != nil && ev.WindowId == fp.WindowId {
+                let _ = _filePicker.HandleClick(ev.X, ev.Y)
+                needEdgeRedraw = true
+                return
+            }
             let res BasaltWindow? = _restore.RestoreWindow
             if res != nil && ev.WindowId == res.WindowId {
                 let _ = _restore.HandleClick(dir, ev.X, ev.Y)
@@ -719,10 +901,11 @@ public class ShellSessionController {
                 }
                 if closeStart {
                     _startPanel.Close()
+                    _openEdge.IsStartOpen = false
                 }
                 if openWs {
                     Catalog.RefreshWindows(control, _activeWs)
-                    let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
+                    let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale, FocusedWinId)
                 }
                 needEdgeRedraw = true
                 return
@@ -736,6 +919,11 @@ public class ShellSessionController {
             return
         }
         if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
+            let fp BasaltWindow? = _filePicker.PickerWindow
+            if fp != nil && ev.WindowId == fp.WindowId {
+                let _ = _filePicker.HandleWheel(ev.DeltaY)
+                return
+            }
             let start BasaltWindow? = _startPanel.StartWindow
             if start != nil && ev.WindowId == start.WindowId {
                 let _ = _startPanel.HandleWheel(ev.DeltaY)
@@ -754,13 +942,25 @@ public class ShellSessionController {
                 needEdgeRedraw = true
                 return
             }
+            let tp BasaltWindow? = _trustedPrompt.PromptWindow
+            if tp != nil {
+                let _ = _trustedPrompt.HandleKey(ev.KeyCode)
+                needEdgeRedraw = true
+                return
+            }
+            let fp BasaltWindow? = _filePicker.PickerWindow
+            if fp != nil {
+                let _ = _filePicker.HandleKey(ev.KeyCode)
+                needEdgeRedraw = true
+                return
+            }
             let res BasaltWindow? = _restore.RestoreWindow
             if res != nil && _restore.HandleKey(ev.KeyCode) {
                 needEdgeRedraw = true
                 return
             }
             let wsWin BasaltWindow? = _workspaces.WorkspaceWindow
-            if wsWin != nil && _workspaces.HandleKey(control, ev.KeyCode) {
+            if wsWin != nil && _workspaces.HandleKey(control, ev.KeyCode, ev.UnicodeChar) {
                 needEdgeRedraw = true
                 return
             }
@@ -770,6 +970,7 @@ public class ShellSessionController {
                 if _startPanel.HandleKey(dir, ev.KeyCode, ev.UnicodeChar, out closeStart) {
                     if closeStart {
                         _startPanel.Close()
+                        _openEdge.IsStartOpen = false
                     }
                     needEdgeRedraw = true
                 }
@@ -832,8 +1033,9 @@ public class ShellSessionController {
                 _workspaces.Close()
             } else {
                 _startPanel.Close()
+                _openEdge.IsStartOpen = false
                 Catalog.RefreshWindows(control, _activeWs)
-                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale)
+                let _ = _workspaces.Open(desktop, control, DeskWidth, DeskHeight, UiScale, FocusedWinId)
             }
         } else if action == VulkanCapsuleProtocol.ShellActionWorkspaceChanged {
             _activeWs = param1
@@ -846,6 +1048,28 @@ public class ShellSessionController {
             _openEdge.RevealOverMaximized(desktop)
             let _ = _recovery.Open(desktop, control, DeskWidth, DeskHeight, UiScale, param1, param2)
             needEdgeRedraw = true
+        } else if action == VulkanCapsuleProtocol.ShellActionDisplayChanged {
+            var geom BasaltDesktopGeometry = default
+            if desktop.QueryDesktopGeometry(out geom) == SipServiceProtocol.RpcOk &&
+                geom.Width >= 320U &&
+                geom.Height >= 200U {
+                DeskWidth = geom.Width
+                DeskHeight = geom.Height
+                UiScale = if geom.UiScale >= 2U {
+                    2U
+                } else {
+                    1U
+                }
+            }
+            _windowMenu.Close()
+            _startPanel.Close()
+            _switcher.Close()
+            _workspaces.Close()
+            _openEdge.ClosePopover()
+            _openEdge.IsStartOpen = false
+            let _ = _openEdge.Initialize(desktop, control, DeskWidth, DeskHeight, UiScale)
+            RepaintAllOpenSurfaces()
+            needEdgeRedraw = true
         }
     }
 
@@ -856,6 +1080,7 @@ public class ShellSessionController {
     private func ToggleStart(desktop BasaltDesktopSession, control BasaltShellControlSession, mode uint32) void {
         if _startPanel.StartWindow != nil && _startPanel.ActiveMode == mode {
             _startPanel.Close()
+            _openEdge.IsStartOpen = false
             return
         }
         _workspaces.Close()
@@ -868,7 +1093,15 @@ public class ShellSessionController {
                 let _ = Catalog.RefreshNetworkStatus(dir)
             }
         }
-        let _ = _startPanel.Open(desktop, control, DeskWidth, DeskHeight, UiScale, mode, _openEdge.BarHeight())
+        _openEdge.IsStartOpen = _startPanel.Open(
+            desktop,
+            control,
+            DeskWidth,
+            DeskHeight,
+            UiScale,
+            mode,
+            _openEdge.BarHeight()
+        )
     }
 
     /// Populates a server-allocated VMO from `SUP.DIR` `DirOpListServices` and transfers a ReadOnly grant to <paramref name="clientEp"/>.
@@ -1015,6 +1248,148 @@ public class ShellSessionController {
             reply.Res0,
             vmoBytes,
             out outCount,
+            out outVmoBytes
+        )
+    }
+
+    /// Updates or clears the shared UTF-8 desktop clipboard buffer from client ring bytes.
+    /// @param ringAddr Client session ring base virtual address.
+    /// @param flags Zero to replace, `ClipboardFlagAppend` to append, or `ClipboardFlagClear` to clear.
+    /// @param byteLen Number of UTF-8 bytes staged at `RingPathOffset`.
+    /// @returns Signed RPC status code.
+    private func HandleClipboardSet(ringAddr uint64, flags uint32, byteLen uint32) int32 {
+        if (flags & VulkanCapsuleProtocol.ClipboardFlagClear) != 0U {
+            _clipLen = 0
+            _clipSeq = _clipSeq + 1U
+            return SipServiceProtocol.RpcOk
+        }
+        if ringAddr == 0UL || uint64(byteLen) > SipServiceProtocol.RingPathMaxBytes {
+            return SipServiceProtocol.RpcErrInvalid
+        }
+        let writePos int32 = if (flags & VulkanCapsuleProtocol.ClipboardFlagAppend) != 0U {
+            _clipLen
+        } else {
+            0
+        }
+        let maxBytes = int32(VulkanCapsuleProtocol.ClipboardMaxBytes)
+        let rem = maxBytes - writePos
+        let toCopy = if int32(byteLen) < rem {
+            int32(byteLen)
+        } else {
+            rem
+        }
+        let srcBase = ringAddr + SipServiceProtocol.RingPathOffset
+        var i int32 = 0
+        while i < toCopy {
+            _clipBuf[writePos + i] = SipAbi.ReadU8(srcBase + uint64(i))
+            i = i + 1
+        }
+        _clipLen = writePos + toCopy
+        _clipSeq = _clipSeq + 1U
+        return SipServiceProtocol.RpcOk
+    }
+
+    /// Transfers the shared UTF-8 clipboard buffer in a server-allocated 4 KB RO VMO when newer than <paramref name="knownSeq"/>.
+    /// @param clientSlot Calling client slot index.
+    /// @param clientEp Calling client channel endpoint.
+    /// @param knownSeq Last sequence number observed by the caller (0 always fetches).
+    /// @param outSeq Receives the active clipboard sequence number.
+    /// @param outLen Receives the active clipboard byte length.
+    /// @param outVmoBytes Receives 4096 when a RO VMO grant was sent, or 0 otherwise.
+    /// @returns Signed RPC status code.
+    private func HandleClipboardGet(
+        clientSlot int32,
+        clientEp uint64,
+        knownSeq uint32,
+        out outSeq uint64,
+        out outLen uint64,
+        out outVmoBytes uint64
+    ) int32 {
+        outSeq = uint64(_clipSeq)
+        outLen = uint64(_clipLen)
+        outVmoBytes = 0UL
+        if _clipLen <= 0 || (knownSeq != 0U && knownSeq == _clipSeq) {
+            return SipServiceProtocol.RpcOk
+        }
+        let vmoBytes uint64 = 4096UL
+        var rootVmo uint64 = 0UL
+        if SipAbi.VmoCreate(vmoBytes, out rootVmo) != 0L || rootVmo == 0UL {
+            return SipServiceProtocol.RpcErrNoSpace
+        }
+        let scratchVa = BasaltVaAllocator.Allocate(vmoBytes)
+        if scratchVa == 0UL {
+            let _ = SipAbi.CapRevoke(rootVmo, 1UL)
+            return SipServiceProtocol.RpcErrNoSpace
+        }
+        var mapped uint64 = 0UL
+        if SipAbi.VmoMap(0UL, rootVmo, scratchVa, 0UL, vmoBytes, SipAbi.ProtReadWrite, out mapped) != 0L {
+            BasaltVaAllocator.Release(scratchVa, vmoBytes)
+            let _ = SipAbi.CapRevoke(rootVmo, 1UL)
+            return SipServiceProtocol.RpcErrNoSpace
+        }
+        var i int32 = 0
+        while i < _clipLen {
+            SipAbi.WriteU8(mapped + uint64(i), _clipBuf[i])
+            i = i + 1
+        }
+        SipAbi.MemoryFence()
+        let _ = SipAbi.VmoUnmap(0UL, rootVmo, mapped, 0UL, vmoBytes)
+        BasaltVaAllocator.Release(scratchVa, vmoBytes)
+        var dummyCount uint64 = 0UL
+        let st = DeliverReadOnlySnapshot(
+            clientSlot,
+            clientEp,
+            rootVmo,
+            uint64(_clipLen),
+            vmoBytes,
+            out dummyCount,
+            out outVmoBytes
+        )
+        outLen = dummyCount
+        return st
+    }
+
+    /// Transfers the selected file picker UTF-8 path in a server-allocated 4 KB RO VMO.
+    /// @param clientSlot Calling client slot index.
+    /// @param clientEp Calling client channel endpoint.
+    /// @param outPathLen Receives the selected UTF-8 path byte length.
+    /// @param outVmoBytes Receives 4096 when a RO VMO grant was sent.
+    /// @returns Signed RPC status code.
+    private func DeliverFilePickerPath(
+        clientSlot int32,
+        clientEp uint64,
+        out outPathLen uint64,
+        out outVmoBytes uint64
+    ) int32 {
+        outPathLen = 0UL
+        outVmoBytes = 0UL
+        let vmoBytes uint64 = 4096UL
+        var rootVmo uint64 = 0UL
+        if SipAbi.VmoCreate(vmoBytes, out rootVmo) != 0L || rootVmo == 0UL {
+            return SipServiceProtocol.RpcErrNoSpace
+        }
+        let scratchVa = BasaltVaAllocator.Allocate(vmoBytes)
+        if scratchVa == 0UL {
+            let _ = SipAbi.CapRevoke(rootVmo, 1UL)
+            return SipServiceProtocol.RpcErrNoSpace
+        }
+        var mapped uint64 = 0UL
+        if SipAbi.VmoMap(0UL, rootVmo, scratchVa, 0UL, vmoBytes, SipAbi.ProtReadWrite, out mapped) != 0L {
+            BasaltVaAllocator.Release(scratchVa, vmoBytes)
+            let _ = SipAbi.CapRevoke(rootVmo, 1UL)
+            return SipServiceProtocol.RpcErrNoSpace
+        }
+        let copied = _filePicker.CopySelectedPathAndClear(mapped, 256)
+        SipAbi.MemoryFence()
+        let _ = SipAbi.VmoUnmap(0UL, rootVmo, mapped, 0UL, vmoBytes)
+        BasaltVaAllocator.Release(scratchVa, vmoBytes)
+        return DeliverReadOnlySnapshot(
+            clientSlot,
+            clientEp,
+            rootVmo,
+            uint64(copied),
+            vmoBytes,
+            out outPathLen,
             out outVmoBytes
         )
     }

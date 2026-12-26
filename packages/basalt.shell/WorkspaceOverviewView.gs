@@ -39,6 +39,21 @@ public class WorkspaceOverviewView {
     /// Reusable 16-byte workspace name buffer.
     private var _nameBuf[]uint8 = [16]uint8{}
 
+    /// Previously focused window identifier eligible for Move-to-Workspace action, or 0.
+    private var _moveTargetWinId uint32 = 0U
+
+    /// True while inline workspace rename editing is active on the selected row.
+    private var _renaming bool = false
+
+    /// Workspace identifier currently being renamed.
+    private var _renameWsId uint32 = 0U
+
+    /// Inline rename ASCII edit buffer.
+    private var _renameBuf[]uint8 = [16]uint8{}
+
+    /// Valid byte length inside <see cref="_renameBuf"/>.
+    private var _renameLen int32 = 0
+
     /// Initializes a new Workspace Overview view bound to <paramref name="theme"/> and <paramref name="catalog"/>.
     /// @param theme Active <see cref="ShellTheme"/> instance.
     /// @param catalog Active <see cref="ShellCatalogState"/> instance.
@@ -53,15 +68,20 @@ public class WorkspaceOverviewView {
     /// @param deskW Desktop width in pixels.
     /// @param deskH Desktop height in pixels.
     /// @param scale Integer HiDPI scale factor.
+    /// @param focusedWinId Previously focused window identifier eligible for moving to another workspace, or 0.
     /// @returns True when displayed.
     public func Open(
         desktop BasaltDesktopSession,
         control BasaltShellControlSession,
         deskW uint32,
         deskH uint32,
-        scale uint32
+        scale uint32,
+        focusedWinId uint32
     ) bool {
         Close()
+        _moveTargetWinId = focusedWinId
+        _renaming = false
+        _renameLen = 0
         _scale = if scale >= 2U {
             2U
         } else {
@@ -69,7 +89,7 @@ public class WorkspaceOverviewView {
         }
         RefreshWorkspaces(control)
         let s = _scale
-        let desiredW = 440U * s
+        let desiredW = 480U * s
         let winW = if desiredW < deskW {
             desiredW
         } else {
@@ -152,7 +172,7 @@ public class WorkspaceOverviewView {
         }
     }
 
-    /// Handles clicks inside Workspace Overview (switch workspace, remove empty workspace `[x]`, or create new workspace).
+    /// Handles clicks inside Workspace Overview (switch, remove empty, create, rename, or move focused window).
     /// @param control Connected privileged `UI.COMP` shell control session.
     /// @param relX Window-local X coordinate.
     /// @param relY Window-local Y coordinate.
@@ -164,10 +184,23 @@ public class WorkspaceOverviewView {
         }
         let s = _scale
         if win.Height > (44U * s) && relY >= (win.Height - (44U * s)) {
-            var newId uint32 = 0U
-            if control.CreateWorkspace("Workspace", out newId) == SipServiceProtocol.RpcOk {
-                RefreshWorkspaces(control)
+            if relX >= (14U * s) && relX < (150U * s) {
+                var newId uint32 = 0U
+                if control.CreateWorkspace("Workspace", out newId) == SipServiceProtocol.RpcOk {
+                    RefreshWorkspaces(control)
+                    Render()
+                }
+                return true
+            }
+            if relX >= (158U * s) && relX < (254U * s) {
+                BeginRenameSelected()
                 Render()
+                return true
+            }
+            if _moveTargetWinId != 0U && relX >= (262U * s) && relX < (366U * s) {
+                MoveFocusedToSelected(control)
+                Render()
+                return true
             }
             return true
         }
@@ -177,11 +210,16 @@ public class WorkspaceOverviewView {
                 let wsId = _items[row].WorkspaceId
                 if _count > 1 && win.Width > (52U * s) && relX >= (win.Width - (48U * s)) {
                     if control.RemoveEmptyWorkspace(wsId) == SipServiceProtocol.RpcOk {
+                        _renaming = false
                         RefreshWorkspaces(control)
                         Render()
                     }
                     return true
                 }
+                if _renaming && wsId == _renameWsId {
+                    return true
+                }
+                _renaming = false
                 let _ = control.SwitchWorkspace(wsId)
                 Close()
                 return true
@@ -190,13 +228,44 @@ public class WorkspaceOverviewView {
         return false
     }
 
-    /// Handles keyboard navigation (`Up`/`Down`, `Enter` switch, `N` create, `Delete` remove empty, `Escape` close).
+    /// Handles keyboard navigation (`Up`/`Down`, `Enter` switch/commit, `N` create, `R` rename, `M` move window, `Delete` remove empty, `Escape` cancel/close).
     /// @param control Connected privileged `UI.COMP` shell control session.
     /// @param keyCode Key code delivered to Workspace Overview.
+    /// @param unicodeChar Printable ASCII character or 0.
     /// @returns True when handled.
-    public func HandleKey(control BasaltShellControlSession, keyCode uint32) bool {
+    public func HandleKey(control BasaltShellControlSession, keyCode uint32, unicodeChar uint32) bool {
         if WorkspaceWindow == nil {
             return false
+        }
+        if _renaming {
+            if keyCode == 0x1BU {
+                _renaming = false
+                Render()
+                return true
+            }
+            if keyCode == 8U || keyCode == 127U {
+                if _renameLen > 0 {
+                    _renameLen = _renameLen - 1
+                    Render()
+                }
+                return true
+            }
+            if keyCode == 10U || keyCode == 13U {
+                if _renameLen > 0 {
+                    let _ = control.RenameWorkspace(_renameWsId, _renameBuf, 0, _renameLen)
+                    RefreshWorkspaces(control)
+                }
+                _renaming = false
+                Render()
+                return true
+            }
+            if unicodeChar >= 32U && unicodeChar <= 126U && _renameLen < _renameBuf.Length {
+                _renameBuf[_renameLen] = uint8(unicodeChar)
+                _renameLen = _renameLen + 1
+                Render()
+                return true
+            }
+            return true
         }
         if keyCode == 0x1BU {
             Close()
@@ -233,6 +302,16 @@ public class WorkspaceOverviewView {
             }
             return true
         }
+        if keyCode == 114U || keyCode == 82U {
+            BeginRenameSelected()
+            Render()
+            return true
+        }
+        if (keyCode == 109U || keyCode == 77U) && _moveTargetWinId != 0U {
+            MoveFocusedToSelected(control)
+            Render()
+            return true
+        }
         if (keyCode == InputNetworkProtocol.KeyDelete || keyCode == 8U || keyCode == 127U) &&
             _count > 1 &&
             _selected >= 0 &&
@@ -244,6 +323,39 @@ public class WorkspaceOverviewView {
             return true
         }
         return false
+    }
+
+    /// Starts inline renaming for the currently selected workspace row pre-populated with its existing name.
+    private func BeginRenameSelected() void {
+        if _selected < 0 || _selected >= _count {
+            return
+        }
+        let item = _items[_selected]
+        _renameWsId = item.WorkspaceId
+        _renameLen = item.CopyNameAscii(_renameBuf, 0, _renameBuf.Length)
+        _renaming = true
+    }
+
+    /// Moves <see cref="_moveTargetWinId"/> onto the currently selected workspace and refreshes counts.
+    /// @param control Connected privileged `UI.COMP` shell control session.
+    private func MoveFocusedToSelected(control BasaltShellControlSession) void {
+        if _moveTargetWinId == 0U || _selected < 0 || _selected >= _count {
+            return
+        }
+        let targetWs = _items[_selected].WorkspaceId
+        if control.MoveWindowToWorkspace(_moveTargetWinId, targetWs) == SipServiceProtocol.RpcOk {
+            var activeWs uint32 = 0U
+            var k int32 = 0
+            while k < _count {
+                if _items[k].IsActive {
+                    activeWs = _items[k].WorkspaceId
+                    break
+                }
+                k = k + 1
+            }
+            _catalog.RefreshWindows(control, activeWs)
+            RefreshWorkspaces(control)
+        }
     }
 
     /// Handles pointer wheel scrolling across large workspace lists.
@@ -269,6 +381,8 @@ public class WorkspaceOverviewView {
 
     /// Closes the Workspace Overview overlay.
     public func Close() void {
+        _renaming = false
+        _renameLen = 0
         let win BasaltWindow? = WorkspaceWindow
         if win != nil {
             win.Dispose()
@@ -299,7 +413,15 @@ public class WorkspaceOverviewView {
         BasaltDesktopFormat.AppendLiteral(_fmt, ref hdrLen, _fmt.Length, "Linked Workspaces (")
         BasaltDesktopFormat.AppendU32(_fmt, ref hdrLen, _fmt.Length, uint32(_count))
         BasaltDesktopFormat.AppendChar(_fmt, ref hdrLen, _fmt.Length, 41U)
-        BasaltDesktopCanvas.DrawTextAa(win, int32(14U * s), int32(14U * s), _fmt, 0, hdrLen, _theme.AccentCopper(), s)
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(14U * s),
+            int32(11U * s),
+            14U * s,
+            BasaltGlyphKind.Workspaces,
+            _theme.AccentCopper()
+        )
+        BasaltDesktopCanvas.DrawTextAa(win, int32(34U * s), int32(14U * s), _fmt, 0, hdrLen, _theme.AccentCopper(), s)
         let rowH = 32U * s
         let bodyBottom = if win.Height > (46U * s) {
             win.Height - (46U * s)
@@ -343,38 +465,54 @@ public class WorkspaceOverviewView {
             BasaltDesktopFormat.AppendChar(_fmt, ref len, _fmt.Length, 35U)
             BasaltDesktopFormat.AppendU32(_fmt, ref len, _fmt.Length, item.WorkspaceId + 1U)
             BasaltDesktopFormat.AppendChar(_fmt, ref len, _fmt.Length, 32U)
-            let nameLen = item.CopyNameAscii(_nameBuf, 0, 16)
-            if nameLen > 0 {
-                BasaltDesktopFormat.AppendSlice(_fmt, ref len, _fmt.Length, _nameBuf, 0, nameLen)
-            } else {
-                BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, "Workspace")
-            }
-            let winCount = CountWindowsOnWorkspace(item.WorkspaceId)
-            BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, "  (")
-            BasaltDesktopFormat.AppendU32(_fmt, ref len, _fmt.Length, winCount)
-            BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, " win)")
-            if item.IsActive {
-                BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, " *")
-            }
-            BasaltDesktopCanvas.DrawTextAa(
-                win,
-                int32(24U * s),
-                int32(ry + (8U * s)),
-                _fmt,
-                0,
-                len,
-                _theme.TextPrimary(),
-                s
-            )
-            if _count > 1 && winCount == 0U && win.Width > (48U * s) {
+            let isRenamingRow = _renaming && item.WorkspaceId == _renameWsId
+            if isRenamingRow {
+                BasaltDesktopFormat.AppendSlice(_fmt, ref len, _fmt.Length, _renameBuf, 0, _renameLen)
+                BasaltDesktopFormat.AppendChar(_fmt, ref len, _fmt.Length, 95U)
                 BasaltDesktopCanvas.DrawTextAa(
                     win,
-                    int32(win.Width - (40U * s)),
+                    int32(24U * s),
                     int32(ry + (8U * s)),
-                    "[x]",
-                    ShellTheme.StatusAlert,
+                    _fmt,
+                    0,
+                    len,
+                    _theme.AccentCopper(),
                     s
                 )
+            } else {
+                let nameLen = item.CopyNameAscii(_nameBuf, 0, 16)
+                if nameLen > 0 {
+                    BasaltDesktopFormat.AppendSlice(_fmt, ref len, _fmt.Length, _nameBuf, 0, nameLen)
+                } else {
+                    BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, "Workspace")
+                }
+                let winCount = CountWindowsOnWorkspace(item.WorkspaceId)
+                BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, "  (")
+                BasaltDesktopFormat.AppendU32(_fmt, ref len, _fmt.Length, winCount)
+                BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, " win)")
+                if item.IsActive {
+                    BasaltDesktopFormat.AppendLiteral(_fmt, ref len, _fmt.Length, " *")
+                }
+                BasaltDesktopCanvas.DrawTextAa(
+                    win,
+                    int32(24U * s),
+                    int32(ry + (8U * s)),
+                    _fmt,
+                    0,
+                    len,
+                    _theme.TextPrimary(),
+                    s
+                )
+                if _count > 1 && winCount == 0U && win.Width > (48U * s) {
+                    BasaltDesktopIcons.DrawGlyph(
+                        win,
+                        int32(win.Width - (36U * s)),
+                        int32(ry + (8U * s)),
+                        12U * s,
+                        BasaltGlyphKind.Close,
+                        ShellTheme.StatusAlert
+                    )
+                }
             }
             i = i + 1
             drawn = drawn + 1
@@ -388,21 +526,66 @@ public class WorkspaceOverviewView {
             win,
             int32(14U * s),
             int32(btnY),
-            168U * s,
+            136U * s,
             26U * s,
             4U * s,
             s,
             _theme.CardBg(),
             _theme.AccentCopper()
         )
+        BasaltDesktopIcons.DrawGlyph(
+            win,
+            int32(22U * s),
+            int32(btnY + (6U * s)),
+            14U * s,
+            BasaltGlyphKind.Plus,
+            _theme.AccentCopper()
+        )
         BasaltDesktopCanvas.DrawTextAa(
             win,
-            int32(26U * s),
-            int32(btnY + (7U * s)),
-            "+ New Workspace",
+            int32(40U * s),
+            int32(btnY + (8U * s)),
+            "New Space",
             _theme.TextPrimary(),
             s
         )
+        BasaltDesktopCanvas.FillRoundedRect(
+            win,
+            int32(158U * s),
+            int32(btnY),
+            96U * s,
+            26U * s,
+            4U * s,
+            s,
+            _theme.CardBg(),
+            if _renaming {
+                _theme.AccentCopper()
+            } else {
+                _theme.Border()
+            }
+        )
+        BasaltDesktopCanvas.DrawTextAa(win, int32(174U * s), int32(btnY + (8U * s)), "Rename", _theme.TextPrimary(), s)
+        if _moveTargetWinId != 0U {
+            BasaltDesktopCanvas.FillRoundedRect(
+                win,
+                int32(262U * s),
+                int32(btnY),
+                104U * s,
+                26U * s,
+                4U * s,
+                s,
+                _theme.CardBg(),
+                _theme.Border()
+            )
+            BasaltDesktopCanvas.DrawTextAa(
+                win,
+                int32(276U * s),
+                int32(btnY + (8U * s)),
+                "Move Win",
+                _theme.TextPrimary(),
+                s
+            )
+        }
         let _ = win.Present(VulkanCapsuleProtocol.PresentFlagMirrorGop | VulkanCapsuleProtocol.PresentFlagSkipHash)
     }
 

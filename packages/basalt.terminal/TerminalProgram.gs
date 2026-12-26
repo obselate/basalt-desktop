@@ -32,6 +32,18 @@ public class TerminalApp {
     /// Reusable 96-byte ASCII scratch buffer for tab labels and prompt display.
     private var _fmt[]uint8 = [96]uint8{}
 
+    /// Reusable clipboard and file picker UTF-8 transfer buffer.
+    private var _clipBuf[]uint8 = [256]uint8{}
+
+    /// Active pending trusted permission prompt identifier, or 0 when idle.
+    private var _pendingPermId uint32 = 0U
+
+    /// Active pending shell file picker identifier, or 0 when idle.
+    private var _pendingPickerId uint32 = 0U
+
+    /// Active desktop semantic color palette synchronized with `UI.COMP`.
+    private var _theme BasaltDesktopTheme = BasaltDesktopTheme.FromId(0U)
+
     /// Initializes a new multi-tab terminal application controller.
     public init() {
         _engine = TerminalCommandEngine()
@@ -59,6 +71,7 @@ public class TerminalApp {
 
         var geom BasaltDesktopGeometry = default
         let _ = desktop.QueryDesktopGeometry(out geom)
+        _theme = BasaltDesktopTheme.FromId(geom.ActiveTheme)
         var scale = if geom.UiScale >= 2U {
             2U
         } else {
@@ -75,7 +88,16 @@ public class TerminalApp {
             280U
         }
         var optWin BasaltWindow? = nil
-        if desktop.CreateWindow(48U, 48U, winW, winH, 20U, out optWin, 0U, "Terminal") != SipServiceProtocol.RpcOk ||
+        if desktop.CreateWindow(
+            48U,
+            48U,
+            winW,
+            winH,
+            20U,
+            out optWin,
+            VulkanCapsuleProtocol.WindowFlagSharedTitleBar,
+            "Terminal"
+        ) != SipServiceProtocol.RpcOk ||
             optWin == nil {
             if shell != nil {
                 shell.Dispose()
@@ -89,67 +111,92 @@ public class TerminalApp {
         _tabCount = 0
         _activeTab = 0
         AddTab(app.AppFs)
+        SyncSharedTitleBarRegion(win, scale)
         Render(win, scale)
 
+        let pollSlice = if app.TscHz >= 1000UL {
+            app.TscHz / 10UL
+        } else {
+            100000000UL
+        }
         var running = true
         var ev BasaltWindowEvent = default
         while running {
-            let st = desktop.WaitEvent(out ev, SipAbi.NoDeadline)
-            if st == SipServiceProtocol.RpcErrPeerClosed || st < 0 {
+            let waitLimit = if _pendingPermId != 0U || _pendingPickerId != 0U {
+                pollSlice
+            } else {
+                SipAbi.NoDeadline
+            }
+            let st = desktop.WaitEvent(out ev, waitLimit)
+            if st == SipServiceProtocol.RpcErrPeerClosed {
                 break
             }
             var dirty = false
-            while true {
-                if ev.Kind == VulkanCapsuleProtocol.CompEventCloseRequested {
-                    running = false
-                    break
-                }
-                if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
-                    if ev.UiScale >= 2U {
-                        scale = 2U
-                    } else if ev.UiScale == 1U {
-                        scale = 1U
+            if st == SipServiceProtocol.RpcOk {
+                while true {
+                    if ev.Kind == VulkanCapsuleProtocol.CompEventCloseRequested {
+                        running = false
+                        break
                     }
-                    if ev.Width >= 240U && ev.Height >= 160U {
-                        let _ = win.Resize(ev.Width, ev.Height)
+                    if ev.Kind == VulkanCapsuleProtocol.CompEventThemeChanged {
+                        _theme = BasaltDesktopTheme.FromId(ev.ThemeId)
                         dirty = true
-                    }
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
-                    let tab TerminalTab? = ActiveTab()
-                    if tab != nil {
-                        let step = if ev.DeltaY > 0 {
-                            2
-                        } else {
-                            -2
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventResized {
+                        if ev.UiScale >= 2U {
+                            scale = 2U
+                        } else if ev.UiScale == 1U {
+                            scale = 1U
                         }
-                        if tab.ScrollBy(step, ComputeMaxRows(win.Height, scale)) {
+                        if ev.Width >= 240U && ev.Height >= 160U {
+                            let _ = win.Resize(ev.Width, ev.Height)
+                            SyncSharedTitleBarRegion(win, scale)
+                            dirty = true
+                        }
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
+                        let tab TerminalTab? = ActiveTab()
+                        if tab != nil {
+                            let step = if ev.DeltaY > 0 {
+                                2
+                            } else {
+                                -2
+                            }
+                            if tab.ScrollBy(step, ComputeMaxRows(win.Height, scale)) {
+                                dirty = true
+                            }
+                        }
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerDown {
+                        if HandlePointerDown(app.AppFs, win, scale, ev.X, ev.Y) {
+                            dirty = true
+                        }
+                    } else if ev.Kind == VulkanCapsuleProtocol.CompEventKeyDown {
+                        if HandleKey(
+                            app,
+                            desktop,
+                            shell,
+                            win,
+                            scale,
+                            ev.KeyCode,
+                            ev.KeyModifiers,
+                            ev.UnicodeChar,
+                            ref running
+                        ) {
                             dirty = true
                         }
                     }
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerDown {
-                    if HandlePointerDown(app.AppFs, win, scale, ev.X, ev.Y) {
-                        dirty = true
-                    }
-                } else if ev.Kind == VulkanCapsuleProtocol.CompEventKeyDown {
-                    if HandleKey(
-                        app,
-                        desktop,
-                        shell,
-                        win,
-                        scale,
-                        ev.KeyCode,
-                        ev.KeyModifiers,
-                        ev.UnicodeChar,
-                        ref running
-                    ) {
-                        dirty = true
+                    if !desktop.PollEvent(out ev) {
+                        break
                     }
                 }
-                if !desktop.PollEvent(out ev) {
-                    break
+            } else if st < 0 && st != int32(BasaltStatus.TimedOut) {
+                break
+            }
+            if running && (_pendingPermId != 0U || _pendingPickerId != 0U) {
+                if PollPendingShellRequests(shell) {
+                    dirty = true
                 }
             }
             if running && dirty {
+                SyncSharedTitleBarRegion(win, scale)
                 Render(win, scale)
             }
         }
@@ -214,6 +261,31 @@ public class TerminalApp {
         }
     }
 
+    /// Registers the active tab buttons and `+` button as the interactive shared title-bar region.
+    /// @param win Active terminal window.
+    /// @param s HiDPI scale factor.
+    private func SyncSharedTitleBarRegion(win BasaltWindow, s uint32) void {
+        let tabH = BasaltDesktopWire.TitleBarHeight(s)
+        let leftInset = BasaltDesktopWire.SharedTitleBarLeftInset(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        if win.Width <= (leftInset + rightInset) {
+            let _ = win.SetSharedTitleBarRegion(0U, 0U, 0U, 0U)
+            return
+        }
+        let availW = win.Width - leftInset - rightInset
+        let slotW = 58U * s
+        var wantedW = uint32(_tabCount) * slotW
+        if _tabCount < MaxTabs {
+            wantedW = wantedW + (20U * s)
+        }
+        let regW = if wantedW < availW {
+            wantedW
+        } else {
+            availW
+        }
+        let _ = win.SetSharedTitleBarRegion(uint16(leftInset), 0U, uint16(regW), uint16(tabH))
+    }
+
     /// Handles tab bar clicks (`Tab 1..N`, `[+]` new tab).
     /// @param fs Optional scoped filesystem facade.
     /// @param win Active terminal window.
@@ -222,17 +294,22 @@ public class TerminalApp {
     /// @param y Window-local pointer Y coordinate.
     /// @returns True when state changed.
     private func HandlePointerDown(fs BasaltFs?, win BasaltWindow, s uint32, x uint32, y uint32) bool {
-        let _ = win
-        let tabH = 26U * s
+        let tabH = BasaltDesktopWire.TitleBarHeight(s)
         if y >= tabH {
             return false
         }
-        let pad = 10U * s
+        let tabsStartX = BasaltDesktopWire.SharedTitleBarLeftInset(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        let maxTabsRight = if win.Width > rightInset {
+            win.Width - rightInset
+        } else {
+            0U
+        }
         let slotW = 58U * s
-        if x < pad {
+        if x < tabsStartX || x >= maxTabsRight {
             return false
         }
-        let idx = int32((x - pad) / slotW)
+        let idx = int32((x - tabsStartX) / slotW)
         if idx >= 0 && idx < _tabCount {
             _activeTab = idx
             return true
@@ -275,6 +352,47 @@ public class TerminalApp {
             CloseActiveTab(ref running)
             return true
         }
+        if isCtrl && (keyCode == 99U || keyCode == 67U) {
+            let tabCopy TerminalTab? = ActiveTab()
+            if tabCopy != nil && shell != nil {
+                var seq uint32 = 0U
+                if tabCopy.InputLen > 0 {
+                    let _ = shell.SetClipboardText(tabCopy.Input, 0, tabCopy.InputLen, out seq)
+                    tabCopy.PushLiteral("Copied input line")
+                } else if tabCopy.LineTotal > 0 {
+                    let lastSlot = (tabCopy.LineTotal - 1) % TerminalTab.MaxLines
+                    let _ = shell.SetClipboardText(
+                        tabCopy.Lines,
+                        lastSlot * TerminalTab.LineStride,
+                        tabCopy.LineLens[lastSlot],
+                        out seq
+                    )
+                    tabCopy.PushLiteral("Copied last line")
+                }
+                return true
+            }
+            return false
+        }
+        if isCtrl && (keyCode == 118U || keyCode == 86U) {
+            let tabPaste TerminalTab? = ActiveTab()
+            if tabPaste != nil && shell != nil {
+                var got int32 = 0
+                var seq uint32 = 0U
+                let clipSt = shell.GetClipboardText(_clipBuf, 0, _clipBuf.Length, out got, out seq, 0U)
+                if clipSt == SipServiceProtocol.RpcOk && got > 0 {
+                    var i int32 = 0
+                    while i < got {
+                        let ch = _clipBuf[i]
+                        if ch >= 32U && ch <= 126U {
+                            let _ = tabPaste.InsertChar(ch)
+                        }
+                        i = i + 1
+                    }
+                    return true
+                }
+            }
+            return false
+        }
         if keyCode == 0x09U {
             if _tabCount > 1 {
                 _activeTab = (_activeTab + 1) % _tabCount
@@ -289,7 +407,16 @@ public class TerminalApp {
         }
         if keyCode == 10U || keyCode == 13U {
             var keepRunning = true
-            _engine.Execute(tab, app, desktop, shell, ref keepRunning)
+            _engine.Execute(
+                tab,
+                app,
+                desktop,
+                shell,
+                win.WindowId,
+                ref _pendingPermId,
+                ref _pendingPickerId,
+                ref keepRunning
+            )
             SaveHistory(app.AppFs, tab)
             if !keepRunning {
                 CloseActiveTab(ref running)
@@ -348,6 +475,68 @@ public class TerminalApp {
         return false
     }
 
+    /// Polls any pending `UI.SHELL` permission prompt or file picker request without busy-spinning when idle.
+    /// @param shell Optional connected `UI.SHELL` client.
+    /// @returns True when a pending request completed and output was added.
+    private func PollPendingShellRequests(shell BasaltShellClient?) bool {
+        let tab TerminalTab? = ActiveTab()
+        if shell == nil || tab == nil {
+            _pendingPermId = 0U
+            _pendingPickerId = 0U
+            return false
+        }
+        var changed = false
+        if _pendingPermId != 0U {
+            var pRes BasaltPermissionResult = default
+            let st = shell.PollPermissionRequest(_pendingPermId, out pRes, false)
+            if st != SipServiceProtocol.RpcOk {
+                _pendingPermId = 0U
+                tab.PushLiteral("Access request unavailable")
+                changed = true
+            } else if !pRes.IsPending {
+                _pendingPermId = 0U
+                tab.PushLiteral(
+                    if pRes.IsAllowed {
+                        "Access allowed"
+                    } else if pRes.IsDenied {
+                        "Access denied"
+                    } else {
+                        "Access request cancelled"
+                    }
+                )
+                changed = true
+            }
+        }
+        if _pendingPickerId != 0U {
+            var pkRes BasaltFilePickerResult = default
+            let st = shell.PollFilePicker(_pendingPickerId, _clipBuf, 0, _clipBuf.Length, out pkRes, false)
+            if st != SipServiceProtocol.RpcOk {
+                _pendingPickerId = 0U
+                tab.PushLiteral("File picker unavailable")
+                changed = true
+            } else if !pkRes.IsPending {
+                _pendingPickerId = 0U
+                if pkRes.IsSelected && pkRes.SelectedPathLength > 0 {
+                    var msgLen int32 = 0
+                    BasaltDesktopFormat.AppendLiteral(_fmt, ref msgLen, _fmt.Length, "Selected: ")
+                    BasaltDesktopFormat.AppendSlice(
+                        _fmt,
+                        ref msgLen,
+                        _fmt.Length,
+                        _clipBuf,
+                        0,
+                        pkRes.SelectedPathLength
+                    )
+                    tab.PushSlice(_fmt, 0, msgLen)
+                } else {
+                    tab.PushLiteral("File picker cancelled")
+                }
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// Computes how many scrollback rows fit inside <paramref name="winH"/> at <paramref name="s"/>.
     /// @param winH Window pixel height.
     /// @param s HiDPI scale factor.
@@ -382,23 +571,30 @@ public class TerminalApp {
         let w = win.Width
         let h = win.Height
         let pad = 10U * s
-        win.FillSolid(0xFF10151CU)
+        win.FillSolid(_theme.TerminalBg)
 
-        let tabH = 26U * s
-        win.FillRect(0U, 0U, w, tabH, 0xFF171E28U)
-        win.FillRect(0U, tabH - s, w, s, 0xFF2B3442U)
+        let tabH = BasaltDesktopWire.TitleBarHeight(s)
+        win.FillRect(0U, 0U, w, tabH, _theme.HeaderBg)
+        win.FillRect(0U, tabH - s, w, s, _theme.Border)
+        let tabsStartX = BasaltDesktopWire.SharedTitleBarLeftInset(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        let maxTabsRight = if w > rightInset {
+            w - rightInset
+        } else {
+            0U
+        }
         let slotW = 58U * s
         var t int32 = 0
         while t < _tabCount {
-            let tx = pad + (uint32(t) * slotW)
-            if (tx + slotW) > w {
+            let tx = tabsStartX + (uint32(t) * slotW)
+            if (tx + slotW) > maxTabsRight {
                 break
             }
             var tLen int32 = 0
             BasaltDesktopFormat.AppendLiteral(_fmt, ref tLen, _fmt.Length, "Tab ")
             BasaltDesktopFormat.AppendU32(_fmt, ref tLen, _fmt.Length, uint32(t + 1))
             if t == _activeTab {
-                win.FillRect(tx - (2U * s), tabH - (3U * s), slotW - (6U * s), 2U * s, 0xFFD97736U)
+                win.FillRect(tx - (2U * s), tabH - (3U * s), slotW - (6U * s), 2U * s, _theme.AccentCopper)
             }
             BasaltDesktopCanvas.DrawTextAa(
                 win,
@@ -408,18 +604,25 @@ public class TerminalApp {
                 0,
                 tLen,
                 if t == _activeTab {
-                    0xFFD97736U
+                    _theme.AccentCopper
                 } else {
-                    0xFF8B95A5U
+                    _theme.TerminalMuted
                 },
                 s
             )
             t = t + 1
         }
         if _tabCount < MaxTabs {
-            let plusX = pad + (uint32(_tabCount) * slotW)
-            if (plusX + (20U * s)) < w {
-                BasaltDesktopCanvas.DrawTextAa(win, int32(plusX), int32(8U * s), "[+]", 0xFF98A3B3U, s)
+            let plusX = tabsStartX + (uint32(_tabCount) * slotW)
+            if (plusX + (18U * s)) <= maxTabsRight {
+                BasaltDesktopIcons.DrawGlyph(
+                    win,
+                    int32(plusX),
+                    int32(7U * s),
+                    12U * s,
+                    BasaltGlyphKind.Plus,
+                    _theme.TextMuted
+                )
             }
         }
 
@@ -453,7 +656,7 @@ public class TerminalApp {
                 tab.Lines,
                 slot * TerminalTab.LineStride,
                 tab.LineLens[slot],
-                0xFFE2E8F0U,
+                _theme.TerminalText,
                 s
             )
             idx = idx + 1
@@ -473,8 +676,8 @@ public class TerminalApp {
             promptH,
             4U * s,
             s,
-            0xFF171E28U,
-            0xFFD97736U
+            _theme.CardBg,
+            _theme.AccentCopper
         )
 
         var pLen int32 = 0
@@ -488,10 +691,10 @@ public class TerminalApp {
             _fmt,
             0,
             pLen,
-            0xFFD97736U,
+            _theme.AccentCopper,
             s
         )
-        let inputX = promptTextX + (uint32(pLen) * (6U * s))
+        let inputX = promptTextX + BasaltDesktopCanvas.MeasureTextWidth(_fmt, 0, pLen, s)
         if tab.InputLen > 0 {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
@@ -500,13 +703,13 @@ public class TerminalApp {
                 tab.Input,
                 0,
                 tab.InputLen,
-                0xFFF8FAFCU,
+                _theme.TerminalText,
                 s
             )
         }
-        let cursorX = inputX + (uint32(tab.Cursor) * (6U * s))
+        let cursorX = inputX + BasaltDesktopCanvas.MeasureTextWidth(tab.Input, 0, tab.Cursor, s)
         if (cursorX + (2U * s)) < (pad + promptW) {
-            win.FillRect(cursorX, promptY + (6U * s), 2U * s, 14U * s, 0xFFD97736U)
+            win.FillRect(cursorX, promptY + (6U * s), 2U * s, 14U * s, _theme.AccentCopper)
         }
 
         let _ = win.Present(VulkanCapsuleProtocol.PresentFlagMirrorGop | VulkanCapsuleProtocol.PresentFlagSkipHash)
