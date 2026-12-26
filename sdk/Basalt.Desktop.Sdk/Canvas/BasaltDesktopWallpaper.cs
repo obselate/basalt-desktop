@@ -170,6 +170,70 @@ namespace Basalt.Desktop.Sdk
             RenderCore((byte*)pixelAddress, width, height, strideBytes, themeId);
         }
 
+        /// <summary>Uniform aspect-preserving cover transform mapping the 1920x1080 reference canvas onto an arbitrary display.</summary>
+        private readonly struct CoverTransform
+        {
+            /// <summary>Numerator of the uniform fixed-point scale ratio.</summary>
+            public readonly long ScaleNum;
+
+            /// <summary>Denominator of the uniform fixed-point scale ratio.</summary>
+            public readonly long ScaleDen;
+
+            /// <summary>Horizontal pixel offset centering the scaled reference canvas inside the display.</summary>
+            public readonly int OffX;
+
+            /// <summary>Vertical pixel offset centering the scaled reference canvas inside the display.</summary>
+            public readonly int OffY;
+
+            /// <summary>Computes a centered cover transform that fills <paramref name="w"/> by <paramref name="h"/> without stretching.</summary>
+            /// <param name="w">Target surface width in pixels.</param>
+            /// <param name="h">Target surface height in pixels.</param>
+            public CoverTransform(int w, int h)
+            {
+                if ((long)w * 1080L < (long)h * 1920L)
+                {
+                    ScaleNum = h;
+                    ScaleDen = 1080L;
+                    long virtW = (1920L * ScaleNum) / ScaleDen;
+                    OffX = (int)(((long)w - virtW) / 2L);
+                    OffY = 0;
+                }
+                else
+                {
+                    ScaleNum = w;
+                    ScaleDen = 1920L;
+                    long virtH = (1080L * ScaleNum) / ScaleDen;
+                    OffX = 0;
+                    OffY = (int)(((long)h - virtH) / 2L);
+                }
+            }
+
+            /// <summary>Projects a reference X coordinate into target pixel space.</summary>
+            /// <param name="xRef">X coordinate in 1920-unit reference space.</param>
+            /// <returns>Projected X pixel coordinate.</returns>
+            public int MapX(int xRef) => OffX + (int)(((long)xRef * ScaleNum) / ScaleDen);
+
+            /// <summary>Projects a reference Y coordinate into target pixel space.</summary>
+            /// <param name="yRef">Y coordinate in 1080-unit reference space.</param>
+            /// <returns>Projected Y pixel coordinate.</returns>
+            public int MapY(int yRef) => OffY + (int)(((long)yRef * ScaleNum) / ScaleDen);
+
+            /// <summary>Scales a reference length uniformly into target pixel units.</summary>
+            /// <param name="dRef">Distance or radius in reference pixels.</param>
+            /// <returns>Uniformly scaled pixel length.</returns>
+            public int MapSize(int dRef) => (int)(((long)dRef * ScaleNum) / ScaleDen);
+
+            /// <summary>Maps a target pixel X coordinate back into 1920-unit reference space.</summary>
+            /// <param name="x">Target pixel X coordinate.</param>
+            /// <returns>Corresponding reference X coordinate.</returns>
+            public int UnmapX(int x) => (int)((((long)x - OffX) * ScaleDen) / ScaleNum);
+
+            /// <summary>Maps a target pixel Y coordinate back into 1080-unit reference space.</summary>
+            /// <param name="y">Target pixel Y coordinate.</param>
+            /// <returns>Corresponding reference Y coordinate.</returns>
+            public int UnmapY(int y) => (int)((((long)y - OffY) * ScaleDen) / ScaleNum);
+        }
+
         /// <summary>Executes the layered integer fixed-point Fissure wallpaper pass sequence.</summary>
         /// <param name="dst">Destination BGRA8888 surface pointer.</param>
         /// <param name="width">Image width in pixels.</param>
@@ -181,24 +245,25 @@ namespace Basalt.Desktop.Sdk
             WallpaperPalette pal = SelectPalette(themeId);
             int w = (int)width;
             int h = (int)height;
+            CoverTransform xf = new CoverTransform(w, h);
             uint seed = 741U;
 
-            DrawSkyAndSun(dst, w, h, strideBytes, pal);
+            DrawSkyAndSun(dst, w, h, strideBytes, xf, pal);
 
-            DrawRidgeLayer(dst, w, h, strideBytes, ref seed, 0, 29, 415, 665, pal.Ridge0Top, pal.Ridge0Bot);
-            DrawRidgeLayer(dst, w, h, strideBytes, ref seed, 1, 31, 454, 730, pal.Ridge1Top, pal.Ridge1Bot);
-            DrawRidgeLayer(dst, w, h, strideBytes, ref seed, 2, 18, 445, 770, pal.Ridge2Top, pal.Ridge2Bot);
+            DrawRidgeLayer(dst, w, h, strideBytes, xf, ref seed, 0, 29, 415, 665, pal.Ridge0Top, pal.Ridge0Bot);
+            DrawRidgeLayer(dst, w, h, strideBytes, xf, ref seed, 1, 31, 454, 730, pal.Ridge1Top, pal.Ridge1Bot);
+            DrawRidgeLayer(dst, w, h, strideBytes, xf, ref seed, 2, 18, 445, 770, pal.Ridge2Top, pal.Ridge2Bot);
 
-            DrawCliffBand(dst, w, h, strideBytes, ref seed, -10, 1920, 22, 0, 34, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 94, 102, 118), 155, pal.RimRgb, pal.RimAlpha);
-            BlendMistBand(dst, w, h, strideBytes, 342, 819, pal.Mist0Rgb, 195);
+            DrawCliffBand(dst, w, h, strideBytes, xf, ref seed, -10, 1920, 22, 0, 34, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 94, 102, 118), 155, pal.RimRgb, pal.RimAlpha);
+            BlendMistBand(dst, w, h, strideBytes, xf, 342, 819, pal.Mist0Rgb, 195);
 
-            DrawCliffBand(dst, w, h, strideBytes, ref seed, -17, 1920, 42, 1, 50, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 61, 73, 91), 165, pal.RimRgb, pal.RimAlpha);
-            BlendMistBand(dst, w, h, strideBytes, 420, 910, pal.Mist1Rgb, 160);
+            DrawCliffBand(dst, w, h, strideBytes, xf, ref seed, -17, 1920, 42, 1, 50, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 61, 73, 91), 165, pal.RimRgb, pal.RimAlpha);
+            BlendMistBand(dst, w, h, strideBytes, xf, 420, 910, pal.Mist1Rgb, 160);
 
-            DrawCliffBand(dst, w, h, strideBytes, ref seed, 647, 1924, 74, 2, 74, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 40, 53, 72), 215, pal.RimRgb, pal.RimAlpha);
-            DrawCliffBand(dst, w, h, strideBytes, ref seed, 1235, 1950, 96, 3, 84, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 29, 40, 57), 192, pal.RimRgb, pal.RimAlpha);
-            DrawCliffBand(dst, w, h, strideBytes, ref seed, -53, 1026, 78, 4, 75, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 35, 46, 62), 155, pal.RimRgb, pal.RimAlpha);
-            DrawCliffBand(dst, w, h, strideBytes, ref seed, -70, 900, 108, 5, 63, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 21, 29, 43), 168, pal.RimRgb, pal.RimAlpha);
+            DrawCliffBand(dst, w, h, strideBytes, xf, ref seed, 647, 1924, 74, 2, 74, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 40, 53, 72), 215, pal.RimRgb, pal.RimAlpha);
+            DrawCliffBand(dst, w, h, strideBytes, xf, ref seed, 1235, 1950, 96, 3, 84, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 29, 40, 57), 192, pal.RimRgb, pal.RimAlpha);
+            DrawCliffBand(dst, w, h, strideBytes, xf, ref seed, -53, 1026, 78, 4, 75, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 35, 46, 62), 155, pal.RimRgb, pal.RimAlpha);
+            DrawCliffBand(dst, w, h, strideBytes, xf, ref seed, -70, 900, 108, 5, 63, ScaleRgb(pal.CliffR, pal.CliffG, pal.CliffB, 21, 29, 43), 168, pal.RimRgb, pal.RimAlpha);
 
             ApplyFilmGrain(dst, w, h, strideBytes, ref seed);
         }
@@ -284,22 +349,18 @@ namespace Basalt.Desktop.Sdk
         /// <param name="w">Width in pixels.</param>
         /// <param name="h">Height in pixels.</param>
         /// <param name="strideBytes">Row stride in bytes.</param>
+        /// <param name="xf">Uniform aspect-preserving cover transform.</param>
         /// <param name="pal">Active theme palette.</param>
-        private static void DrawSkyAndSun(byte* dst, int w, int h, uint strideBytes, WallpaperPalette pal)
+        private static void DrawSkyAndSun(byte* dst, int w, int h, uint strideBytes, CoverTransform xf, WallpaperPalette pal)
         {
-            int skyEnd = (h * 840) / 1080;
-            if (skyEnd < 1)
-            {
-                skyEnd = 1;
-            }
-            int sunX = (w * 687) / 1920;
-            int sunY = (h * 396) / 1080;
-            int sunR = (h * 86) / 1080;
+            int sunX = xf.MapX(687);
+            int sunY = xf.MapY(396);
+            int sunR = xf.MapSize(86);
             if (sunR < 4)
             {
                 sunR = 4;
             }
-            int haloOuter = (h * 845) / 1080;
+            int haloOuter = xf.MapSize(845);
             if (haloOuter < sunR + 4)
             {
                 haloOuter = sunR + 4;
@@ -315,7 +376,7 @@ namespace Basalt.Desktop.Sdk
 
             for (int y = 0; y < h; y++)
             {
-                uint skyRgb = SampleSkyGradient(y, skyEnd, pal);
+                uint skyRgb = SampleSkyGradient(xf.UnmapY(y), 840, pal);
                 uint baseR = (skyRgb >> 16) & 0xFFU;
                 uint baseG = (skyRgb >> 8) & 0xFFU;
                 uint baseB = skyRgb & 0xFFU;
@@ -366,6 +427,7 @@ namespace Basalt.Desktop.Sdk
         /// <param name="w">Width in pixels.</param>
         /// <param name="h">Height in pixels.</param>
         /// <param name="strideBytes">Row stride in bytes.</param>
+        /// <param name="xf">Uniform aspect-preserving cover transform.</param>
         /// <param name="seed">Deterministic PRNG seed.</param>
         /// <param name="layerId">Ridge profile index (`0..2`).</param>
         /// <param name="rough1080">Vertical roughness amplitude in 1080p reference pixels.</param>
@@ -378,6 +440,7 @@ namespace Basalt.Desktop.Sdk
             int w,
             int h,
             uint strideBytes,
+            CoverTransform xf,
             ref uint seed,
             int layerId,
             int rough1080,
@@ -386,20 +449,28 @@ namespace Basalt.Desktop.Sdk
             uint topRgb,
             uint botRgb)
         {
-            int gTop = (gradTop1080 * h) / 1080;
-            int gBot = (gradBot1080 * h) / 1080;
+            int gTop = xf.MapY(gradTop1080);
+            int gBot = xf.MapY(gradBot1080);
             int gSpan = gBot > gTop ? (gBot - gTop) : 1;
 
             for (int x = 0; x < w; x++)
             {
-                int xr = (x * 1920) / (w > 0 ? w : 1);
+                int xr = xf.UnmapX(x);
+                if (xr < 0)
+                {
+                    xr = 0;
+                }
+                else if (xr > 1920)
+                {
+                    xr = 1920;
+                }
                 int baseY1080 = SampleRidgeProfile(layerId, xr);
                 int s1 = SinLookup((xr * 16) / 628);
                 int s2 = CosLookup((xr * 45) / 628);
                 int s3 = SinLookup((xr * 123) / 628);
                 int jitter = (int)(NextRand256(ref seed) & 31U) - 16;
                 int offset = (rough1080 * ((s1 * 24) + (s2 * 14) + (s3 * 7) + (jitter * 2))) / 25600;
-                int topY = ((baseY1080 + offset) * h) / 1080;
+                int topY = xf.MapY(baseY1080 + offset);
                 if (topY < 0)
                 {
                     topY = 0;
@@ -422,6 +493,7 @@ namespace Basalt.Desktop.Sdk
         /// <param name="w">Width in pixels.</param>
         /// <param name="h">Height in pixels.</param>
         /// <param name="strideBytes">Row stride in bytes.</param>
+        /// <param name="xf">Uniform aspect-preserving cover transform.</param>
         /// <param name="seed">Deterministic PRNG seed.</param>
         /// <param name="x0Ref">Start X in 1920-unit reference space.</param>
         /// <param name="x1Ref">End X in 1920-unit reference space.</param>
@@ -437,6 +509,7 @@ namespace Basalt.Desktop.Sdk
             int w,
             int h,
             uint strideBytes,
+            CoverTransform xf,
             ref uint seed,
             int x0Ref,
             int x1Ref,
@@ -454,6 +527,7 @@ namespace Basalt.Desktop.Sdk
             uint rR = (rimRgb >> 16) & 0xFFU;
             uint rG = (rimRgb >> 8) & 0xFFU;
             uint rB = rimRgb & 0xFFU;
+            int yBot = xf.MapY(1080);
 
             int xRef = x0Ref;
             while (xRef < x1Ref)
@@ -475,13 +549,21 @@ namespace Basalt.Desktop.Sdk
                 int rightMul = (55 + (int)((NextRand256(ref seed) * 25U) / 256U)) * vPct / 100;
                 int capMul = (capScalePct * vPct) / 100;
 
-                int xLeft = (xRef * w) / 1920;
-                int xMid = ((xRef + rRef) * w) / 1920;
-                int xRight = ((xRef + bRef + 1) * w) / 1920;
-                int yA = (yRef * h) / 1080;
-                int yMid = ((yRef + zRef) * h) / 1080;
-                int yEnd = ((yRef - (zRef / 5)) * h) / 1080;
-                int yPeak = ((yRef - ((zRef * 15) / 10)) * h) / 1080;
+                int xLeft = xf.MapX(xRef);
+                int xMid = xf.MapX(xRef + rRef);
+                int xRight = xf.MapX(xRef + bRef + 1);
+                int colStart = xLeft < 0 ? 0 : xLeft;
+                int colEnd = xRight > w ? w : xRight;
+                if (colStart >= colEnd)
+                {
+                    xRef += bRef;
+                    continue;
+                }
+
+                int yA = xf.MapY(yRef);
+                int yMid = xf.MapY(yRef + zRef);
+                int yEnd = xf.MapY(yRef - (zRef / 5));
+                int yPeak = xf.MapY(yRef - ((zRef * 15) / 10));
 
                 uint leftTop = ScaleColorPct(cr, cg, cb, leftMul);
                 uint leftMid = ScaleColorPct(cr, cg, cb, (leftMul * 72) / 100);
@@ -491,8 +573,6 @@ namespace Basalt.Desktop.Sdk
                 uint rightBot = ScaleColorPct(cr, cg, cb, 38);
                 uint capCol = ScaleColorPct(cr, cg, cb, capMul);
 
-                int colStart = xLeft < 0 ? 0 : xLeft;
-                int colEnd = xRight > w ? w : xRight;
                 for (int x = colStart; x < colEnd; x++)
                 {
                     bool isLeft = x <= xMid;
@@ -533,22 +613,24 @@ namespace Basalt.Desktop.Sdk
                     }
 
                     int fStart = edgeY < 0 ? 0 : edgeY;
-                    int fSpan = h > fStart ? (h - fStart) : 1;
+                    int fSpan = yBot > edgeY ? (yBot - edgeY) : 1;
+                    int halfFace = fSpan / 2 > 0 ? fSpan / 2 : 1;
+                    int botHalf = fSpan - halfFace > 0 ? fSpan - halfFace : 1;
                     int streak = (((x * 37) + (bandId * 17)) & 15) == 0 ? -8 : ((((x * 23) + (yRef * 7)) & 31) == 0 ? 6 : 0);
                     uint cTop = isLeft ? leftTop : rightTop;
                     uint cMid = isLeft ? leftMid : rightMid;
                     uint cBot = isLeft ? leftBot : rightBot;
                     for (int y = fStart; y < h; y++)
                     {
-                        int rel = y - fStart;
-                        uint rgb = rel < (fSpan / 2)
-                            ? LerpRgbClamped(cTop, cMid, rel, fSpan / 2 > 0 ? fSpan / 2 : 1)
-                            : LerpRgbClamped(cMid, cBot, rel - (fSpan / 2), fSpan - (fSpan / 2) > 0 ? fSpan - (fSpan / 2) : 1);
-                        if (streak != 0 && y > fStart + 2)
+                        int rel = y - edgeY;
+                        uint rgb = rel < halfFace
+                            ? LerpRgbClamped(cTop, cMid, rel, halfFace)
+                            : LerpRgbClamped(cMid, cBot, rel - halfFace, botHalf);
+                        if (streak != 0 && y > edgeY + 2)
                         {
                             rgb = AdjustBrightness(rgb, streak);
                         }
-                        if (isLeft && y == fStart && rimAlpha > 0U)
+                        if (isLeft && y == edgeY && rimAlpha > 0U)
                         {
                             uint rr = BlendChannel((rgb >> 16) & 0xFFU, rR, rimAlpha);
                             uint rg = BlendChannel((rgb >> 8) & 0xFFU, rG, rimAlpha);
@@ -568,19 +650,21 @@ namespace Basalt.Desktop.Sdk
         /// <param name="w">Width in pixels.</param>
         /// <param name="h">Height in pixels.</param>
         /// <param name="strideBytes">Row stride in bytes.</param>
+        /// <param name="xf">Uniform aspect-preserving cover transform.</param>
         /// <param name="y0Ref">Mist start Y in 1080-unit reference space.</param>
         /// <param name="y1Ref">Mist peak Y in 1080-unit reference space.</param>
         /// <param name="mistRgb">Mist RGB color.</param>
         /// <param name="maxAlpha">Peak mist opacity at the bottom of the band.</param>
-        private static void BlendMistBand(byte* dst, int w, int h, uint strideBytes, int y0Ref, int y1Ref, uint mistRgb, int maxAlpha)
+        private static void BlendMistBand(byte* dst, int w, int h, uint strideBytes, CoverTransform xf, int y0Ref, int y1Ref, uint mistRgb, int maxAlpha)
         {
-            int y0 = (y0Ref * h) / 1080;
-            int y1 = (y1Ref * h) / 1080;
-            if (y0 < 0)
-            {
-                y0 = 0;
-            }
+            int y0 = xf.MapY(y0Ref);
+            int y1 = xf.MapY(y1Ref);
             if (y1 <= y0)
+            {
+                return;
+            }
+            int startY = y0 < 0 ? 0 : y0;
+            if (startY >= h)
             {
                 return;
             }
@@ -588,7 +672,7 @@ namespace Basalt.Desktop.Sdk
             uint mg = (mistRgb >> 8) & 0xFFU;
             uint mb = mistRgb & 0xFFU;
             int span = y1 - y0;
-            for (int y = y0; y < h; y++)
+            for (int y = startY; y < h; y++)
             {
                 int aInt = y >= y1 ? maxAlpha : ((maxAlpha * (y - y0)) / span);
                 if (aInt <= 0)
@@ -853,7 +937,7 @@ namespace Basalt.Desktop.Sdk
             {
                 return 0L;
             }
-            long bit = 1L << 62;
+            long bit = n <= 0xFFFFFFFFL ? (1L << 30) : (1L << 62);
             while (bit > n)
             {
                 bit >>= 2;

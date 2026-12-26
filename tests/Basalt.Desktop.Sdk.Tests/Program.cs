@@ -606,6 +606,81 @@ namespace Basalt.Desktop.Sdk.Tests
                 }
                 hashes[t] = hash;
             }
+
+            AssertWallpaperAspect(480U, 320U, "3:2");
+            AssertWallpaperAspect(420U, 180U, "21:9");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDesktopWallpaper"/> preserves cover-framed circular sun proportions on non-16:9 displays.</summary>
+        /// <param name="wpW">Target wallpaper width in pixels.</param>
+        /// <param name="wpH">Target wallpaper height in pixels.</param>
+        /// <param name="label">Human-readable aspect ratio label for assertions.</param>
+        private static void AssertWallpaperAspect(uint wpW, uint wpH, string label)
+        {
+            uint[] bufA = new uint[wpW * wpH];
+            uint[] bufB = new uint[wpW * wpH];
+            BasaltDesktopWallpaper.Render(bufA, wpW, wpH, VulkanCapsuleProtocol.CompThemeSlateDark);
+            BasaltDesktopWallpaper.Render(bufB, wpW, wpH, VulkanCapsuleProtocol.CompThemeSlateDark);
+
+            uint first = bufA[0];
+            bool varied = false;
+            for (int i = 0; i < bufA.Length; i++)
+            {
+                Assert(bufA[i] == bufB[i], $"Wallpaper {label} render must be deterministic");
+                Assert((bufA[i] >> 24) == 0xFFU, $"Wallpaper {label} pixel alpha must be 0xFF");
+                if (bufA[i] != first)
+                {
+                    varied = true;
+                }
+            }
+            Assert(varied, $"Wallpaper {label} output must not be solid uniform");
+
+            long scaleNum;
+            long scaleDen;
+            int offX;
+            int offY;
+            if ((long)wpW * 1080L < (long)wpH * 1920L)
+            {
+                scaleNum = wpH;
+                scaleDen = 1080L;
+                offX = (int)(((long)wpW - ((1920L * scaleNum) / scaleDen)) / 2L);
+                offY = 0;
+            }
+            else
+            {
+                scaleNum = wpW;
+                scaleDen = 1920L;
+                offX = 0;
+                offY = (int)(((long)wpH - ((1080L * scaleNum) / scaleDen)) / 2L);
+            }
+            int cx = offX + (int)((687L * scaleNum) / scaleDen);
+            int cy = offY + (int)((396L * scaleNum) / scaleDen);
+            int expectedR = (int)((86L * scaleNum) / scaleDen);
+
+            static bool IsSunPixel(uint px)
+            {
+                uint r = (px >> 16) & 0xFFU;
+                uint g = (px >> 8) & 0xFFU;
+                uint b = px & 0xFFU;
+                return r >= 200U && g >= 165U && b >= 130U;
+            }
+
+            Assert(IsSunPixel(bufA[(cy * (int)wpW) + cx]), $"Wallpaper {label} cover-projected sun center must be bright");
+            int left = cx;
+            while (left > 0 && IsSunPixel(bufA[(cy * (int)wpW) + (left - 1)])) { left--; }
+            int right = cx;
+            while (right + 1 < (int)wpW && IsSunPixel(bufA[(cy * (int)wpW) + (right + 1)])) { right++; }
+            int top = cy;
+            while (top > 0 && IsSunPixel(bufA[((top - 1) * (int)wpW) + cx])) { top--; }
+            int bottom = cy;
+            while (bottom + 1 < (int)wpH && IsSunPixel(bufA[((bottom + 1) * (int)wpW) + cx])) { bottom++; }
+
+            int spanW = (right - left) + 1;
+            int spanH = (bottom - top) + 1;
+            int diff = spanW >= spanH ? (spanW - spanH) : (spanH - spanW);
+            Assert(diff <= 2, $"Wallpaper {label} sun disc must stay circular (spanW={spanW}, spanH={spanH})");
+            int expectedD = expectedR * 2;
+            Assert(spanW >= expectedD - 3 && spanW <= expectedD + 3, $"Wallpaper {label} sun width mismatch (got={spanW}, expected~{expectedD})");
         }
 
         /// <summary>Verifies Track 4 clipboard, trusted permission prompt, and file picker protocol constants, length packing, models, shield glyph, and privilege isolation.</summary>

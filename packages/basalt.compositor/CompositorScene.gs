@@ -2945,21 +2945,42 @@ public shared class CompositorScene {
         return reply.Status
     }
 
-    /// Allocates and renders the procedural Fissure columnar basalt wallpaper VMO sized to at most 480x270.
+    /// Allocates and renders the procedural Fissure columnar basalt wallpaper VMO at native scanout size, with an aspect-preserving fallback capped at 480 px on the longer edge.
     /// @returns True when created and rendered cleanly.
     private func CreateWallpaperVmo() bool {
         if TryCreateWallpaperAtSize(ActiveWidth, ActiveHeight) {
             return true
         }
-        let fbW = if ActiveWidth < 480U {
-            ActiveWidth
+        var fbW uint32 = ActiveWidth
+        var fbH uint32 = ActiveHeight
+        if ActiveWidth >= ActiveHeight {
+            fbW = if ActiveWidth < 480U {
+                ActiveWidth
+            } else {
+                480U
+            }
+            fbH = if ActiveWidth > 0U {
+                uint32((uint64(fbW) * uint64(ActiveHeight)) / uint64(ActiveWidth))
+            } else {
+                1U
+            }
+            if fbH == 0U {
+                fbH = 1U
+            }
         } else {
-            480U
-        }
-        let fbH = if ActiveHeight < 270U {
-            ActiveHeight
-        } else {
-            270U
+            fbH = if ActiveHeight < 480U {
+                ActiveHeight
+            } else {
+                480U
+            }
+            fbW = if ActiveHeight > 0U {
+                uint32((uint64(fbH) * uint64(ActiveWidth)) / uint64(ActiveHeight))
+            } else {
+                1U
+            }
+            if fbW == 0U {
+                fbW = 1U
+            }
         }
         return TryCreateWallpaperAtSize(fbW, fbH)
     }
