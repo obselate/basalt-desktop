@@ -1048,6 +1048,28 @@ public class ShellSessionController {
             _openEdge.RevealOverMaximized(desktop)
             let _ = _recovery.Open(desktop, control, DeskWidth, DeskHeight, UiScale, param1, param2)
             needEdgeRedraw = true
+        } else if action == VulkanCapsuleProtocol.ShellActionDisplayChanged {
+            var geom BasaltDesktopGeometry = default
+            if desktop.QueryDesktopGeometry(out geom) == SipServiceProtocol.RpcOk &&
+                geom.Width >= 320U &&
+                geom.Height >= 200U {
+                DeskWidth = geom.Width
+                DeskHeight = geom.Height
+                UiScale = if geom.UiScale >= 2U {
+                    2U
+                } else {
+                    1U
+                }
+            }
+            _windowMenu.Close()
+            _startPanel.Close()
+            _switcher.Close()
+            _workspaces.Close()
+            _openEdge.ClosePopover()
+            _openEdge.IsStartOpen = false
+            let _ = _openEdge.Initialize(desktop, control, DeskWidth, DeskHeight, UiScale)
+            RepaintAllOpenSurfaces()
+            needEdgeRedraw = true
         }
     }
 

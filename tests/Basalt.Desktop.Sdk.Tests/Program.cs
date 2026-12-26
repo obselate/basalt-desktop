@@ -28,6 +28,7 @@ namespace Basalt.Desktop.Sdk.Tests
                 VerifyThemeSyncModels();
                 VerifyWallpaperRenderer();
                 VerifyTrack4Contracts();
+                VerifyDamageTracker();
                 Console.WriteLine("[DESKTOP-SDK-TEST] All Basalt.Desktop.Sdk host checks passed");
                 return 0;
             }
@@ -670,6 +671,47 @@ namespace Basalt.Desktop.Sdk.Tests
                 }
             }
             Assert(shieldLit > 40 && shieldBuf[0] == 0U, $"Shield glyph pixel coverage unexpected ({shieldLit})");
+        }
+
+        /// <summary>Verifies <see cref="BasaltDamageTracker"/> disjoint retention, coalescing, containment suppression, overflow merging, full-screen promotion, and per-buffer independence.</summary>
+        private static void VerifyDamageTracker()
+        {
+            var tracker = new BasaltDamageTracker();
+            tracker.Reset(1000U, 1000U);
+
+            tracker.MarkRect(10U, 10U, 50U, 50U);
+            tracker.MarkRect(900U, 900U, 940U, 940U);
+            Assert(tracker.GetRectCount(0) == 2 && !tracker.IsFullScreen(0), "Disjoint rects must remain separate");
+            tracker.GetUnionBounds(0, out uint ux0, out uint uy0, out uint ux1, out uint uy1, out ulong sumArea);
+            ulong unionArea = (ulong)(ux1 - ux0) * (ulong)(uy1 - uy0);
+            Assert(sumArea == 3200UL && sumArea < unionArea, "Disjoint union/sum area mismatch");
+
+            tracker.MarkRect(20U, 20U, 40U, 40U);
+            Assert(tracker.GetRectCount(0) == 2, "Contained rect must be suppressed");
+
+            tracker.MarkRect(60U, 15U, 100U, 55U);
+            Assert(tracker.GetRectCount(0) == 2, "Adjacent rect within 16 px margin must coalesce");
+            tracker.GetRect(0, 0, out uint ax0, out uint ay0, out uint ax1, out uint ay1);
+            tracker.GetRect(0, 1, out uint bx0, out uint by0, out uint bx1, out uint by1);
+            bool foundMerged = (ax0 == 10U && ay0 == 10U && ax1 == 100U && ay1 == 55U) ||
+                               (bx0 == 10U && by0 == 10U && bx1 == 100U && by1 == 55U);
+            Assert(foundMerged, "Coalesced adjacent rect bounds mismatch");
+
+            tracker.ClearBuffer(0);
+            Assert(tracker.GetRectCount(0) == 0 && tracker.GetRectCount(1) == 2, "ClearBuffer(0) must leave buffer 1 intact");
+
+            tracker.Reset(1000U, 1000U);
+            for (uint i = 0U; i < 10U; i++)
+            {
+                uint x = i * 100U;
+                tracker.MarkRect(x, 0U, x + 40U, 40U);
+            }
+            Assert(tracker.GetRectCount(0) == BasaltDamageTracker.MaxRectsPerBuffer, "Overflow must stay bounded at MaxRectsPerBuffer");
+            Assert(!tracker.IsFullScreen(0), "Small overflow strips must not force full-screen");
+
+            tracker.Reset(1000U, 1000U);
+            tracker.MarkRect(0U, 0U, 1000U, 800U);
+            Assert(tracker.IsFullScreen(0) && tracker.GetRectCount(0) == 1, "80% area must promote to full-screen");
         }
 
         /// <summary>Asserts a Boolean invariant and throws on failure.</summary>

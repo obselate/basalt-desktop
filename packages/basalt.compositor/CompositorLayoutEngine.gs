@@ -1128,7 +1128,7 @@ public shared class CompositorLayoutEngine {
     /// @param outY Receives client top Y coordinate.
     /// @param outW Receives client width.
     /// @param outH Receives client height.
-    private func ComputeMaximizedRect(
+    public func ComputeMaximizedRect(
         winFlags uint32,
         out outX uint32,
         out outY uint32,

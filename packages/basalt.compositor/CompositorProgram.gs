@@ -326,6 +326,16 @@ public class CompositorServiceHandler : IServiceRequestHandler, IServiceLifecycl
                 status = CompositorScene.SetTheme(uint32(a0 & 0xFFFFFFFFUL))
             }
         } else if op == VulkanCapsuleProtocol.CompOpQueryDisplayInfo {
+            if CompositorScene.InteractiveMode && CompositorScene.SyncDisplayFromGpu() {
+                if let hid = _hidSession {
+                    let _ = hid.Call(
+                        InputNetworkProtocol.HidOpSetBounds,
+                        0U,
+                        uint64(CompositorScene.ActiveWidth),
+                        uint64(CompositorScene.ActiveHeight)
+                    )
+                }
+            }
             r0 = (uint64(CompositorScene.ActiveHeight) << 32) | uint64(CompositorScene.ActiveWidth)
             r1 = (uint64(CompositorScene.RefreshMilliHz) << 32) |
             ((uint64(CompositorScene.DisplayCount & 0xFFFFU) << 16) | uint64(CompositorScene.UiScale & 0xFFFFU))

@@ -110,6 +110,9 @@ public shared class VirtioGpuDevice {
     /// Last hardware bring-up diagnostic code (0 on success, or 0xDEAD3C2x on failure).
     public var LastInitError uint64 = 0UL
 
+    /// True when a writable UEFI GOP framebuffer aperture is mapped and active.
+    public var HasGopScanout bool = false
+
     /// Active leased VirtIO-GPU PCIe device wrapper, or nil in GOP fallback mode.
     private var _virtioDev PcieDevice? = nil
 
@@ -254,6 +257,7 @@ public shared class VirtioGpuDevice {
         MsixIrqCount = 0UL
         NegotiatedFeaturesWord1 = 0U
         LastInitError = 0UL
+        HasGopScanout = false
 
         var s int32 = 0
         while s < MaxScanoutIovaSlots {
@@ -283,6 +287,7 @@ public shared class VirtioGpuDevice {
                     _gopMappedBytes = mapLen
                     DisplayWidth = gopWidth
                     DisplayHeight = gopHeight
+                    HasGopScanout = true
                 } else {
                     BasaltVaAllocator.Release(gopVa, mapLen)
                 }
@@ -523,6 +528,27 @@ public shared class VirtioGpuDevice {
             return false
         }
         return true
+    }
+
+    /// Checks the VirtIO GPU device configuration register for pending display resize/hotplug events and refreshes display info when signaled.
+    /// @returns True when display dimensions or enabled display count changed.
+    public func PollDisplayConfigChange() bool {
+        if BackendKind != VulkanCapsuleProtocol.GpuBackendVirtioVtd || _deviceCfgVirt == 0UL || _deviceFaulted {
+            return false
+        }
+        let events = SipAbi.ReadU32(_deviceCfgVirt + 0x00UL)
+        if (events & 1U) == 0U {
+            return false
+        }
+        SipAbi.WriteU32(_deviceCfgVirt + 0x04UL, 1U)
+        SipAbi.MemoryFence()
+        let prevW = DisplayWidth
+        let prevH = DisplayHeight
+        let prevCount = DisplayCount
+        if !ProbeDisplayInfo() {
+            return false
+        }
+        return DisplayWidth != prevW || DisplayHeight != prevH || DisplayCount != prevCount
     }
 
     /// Executes VIRTIO_GPU_CMD_GET_DISPLAY_INFO over controlq DMA and MSI-X WaitSetWait, enumerating all 16 scanout descriptors.
@@ -852,26 +878,37 @@ public shared class VirtioGpuDevice {
         }
 
         let rowBytes = uint64(copyW) * 4UL
-        var row uint32 = 0U
-        while row < copyH {
-            let y = dirtyY + row
-            let srcRow = srcVaddr + (uint64(y) * uint64(srcStrideBytes)) + (uint64(dirtyX) * 4UL)
-            let dstRow = _gopVirt + (uint64(y) * dstStrideBytes) + (uint64(dirtyX) * 4UL)
-            if _gopPixelFormat == 1U {
-                SipAbi.MemCopy(dstRow, srcRow, rowBytes)
-            } else {
-                var col uint32 = 0U
-                while col < copyW {
-                    let bgra = SipAbi.ReadU32(srcRow + (uint64(col) * 4UL))
-                    let b = bgra & 0xFFU
-                    let g = (bgra >> 8) & 0xFFU
-                    let r = (bgra >> 16) & 0xFFU
-                    let rgba = 0xFF000000U | (b << 16) | (g << 8) | r
-                    SipAbi.WriteU32(dstRow + (uint64(col) * 4UL), rgba)
-                    col = col + 1U
+        if _gopPixelFormat == 1U && dirtyX == 0U && copyW == _gopWidth && dstStrideBytes == uint64(srcStrideBytes) {
+            let bandOff = uint64(dirtyY) * dstStrideBytes
+            SipAbi.MemCopy(_gopVirt + bandOff, srcVaddr + bandOff, uint64(copyH) * dstStrideBytes)
+        } else {
+            var row uint32 = 0U
+            while row < copyH {
+                let y = dirtyY + row
+                let srcRow = srcVaddr + (uint64(y) * uint64(srcStrideBytes)) + (uint64(dirtyX) * 4UL)
+                let dstRow = _gopVirt + (uint64(y) * dstStrideBytes) + (uint64(dirtyX) * 4UL)
+                if _gopPixelFormat == 1U {
+                    SipAbi.MemCopy(dstRow, srcRow, rowBytes)
+                } else {
+                    var col uint32 = 0U
+                    while (col + 2U) <= copyW {
+                        let off = uint64(col) * 4UL
+                        let b0 = SipAbi.ReadU32(srcRow + off)
+                        let b1 = SipAbi.ReadU32(srcRow + off + 4UL)
+                        let r0 = 0xFF000000U | ((b0 & 0xFFU) << 16) | (b0 & 0x0000FF00U) | ((b0 >> 16) & 0xFFU)
+                        let r1 = 0xFF000000U | ((b1 & 0xFFU) << 16) | (b1 & 0x0000FF00U) | ((b1 >> 16) & 0xFFU)
+                        SipAbi.WriteU64(dstRow + off, (uint64(r1) << 32) | uint64(r0))
+                        col = col + 2U
+                    }
+                    if col < copyW {
+                        let off = uint64(col) * 4UL
+                        let bgra = SipAbi.ReadU32(srcRow + off)
+                        let rgba = 0xFF000000U | ((bgra & 0xFFU) << 16) | (bgra & 0x0000FF00U) | ((bgra >> 16) & 0xFFU)
+                        SipAbi.WriteU32(dstRow + off, rgba)
+                    }
                 }
+                row = row + 1U
             }
-            row = row + 1U
         }
         SipAbi.MemoryFence()
         VSyncSeq = VSyncSeq + 1UL
@@ -920,6 +957,7 @@ public shared class VirtioGpuDevice {
     /// Resets VirtIO hardware, unbinds DMA VMOs, revokes IRQ handles, and unmaps local hardware VMOs while leaving owned SDK device/GOP handles to the caller.
     public func ShutdownHardware() void {
         ShutdownVirtioPciOnly()
+        HasGopScanout = false
         if _gopVmo != 0UL {
             if _gopMappedBytes > 0UL && _gopVirt != 0UL {
                 let _ = SipAbi.VmoUnmap(0UL, _gopVmo, _gopVirt, 0UL, _gopMappedBytes)

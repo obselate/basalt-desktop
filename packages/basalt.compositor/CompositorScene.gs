@@ -246,20 +246,8 @@ public shared class CompositorScene {
     /// Count of active windows currently stored in <see cref="_zSortedSlots"/>.
     private var _activeWinCount int32 = 0
 
-    /// Per-scanout-buffer dirty flag (index 0 or 1).
-    private var _bufDirtyValid[]uint32 = [2]uint32{}
-
-    /// Per-scanout-buffer dirty bounding box left X coordinate.
-    private var _bufDirtyX0[]uint32 = [2]uint32{}
-
-    /// Per-scanout-buffer dirty bounding box top Y coordinate.
-    private var _bufDirtyY0[]uint32 = [2]uint32{}
-
-    /// Per-scanout-buffer dirty bounding box exclusive right X coordinate.
-    private var _bufDirtyX1[]uint32 = [2]uint32{}
-
-    /// Per-scanout-buffer dirty bounding box exclusive bottom Y coordinate.
-    private var _bufDirtyY1[]uint32 = [2]uint32{}
+    /// Zero-GC multi-rectangle damage tracker for both double-buffered scanout images.
+    private var _damage BasaltDamageTracker = BasaltDamageTracker()
 
     /// Doubles the compositor window tables and synchronizes workspace and layout modules while recycling superseded arrays via <see cref="SipHeap"/>.
     private func GrowWindowTable() void {
@@ -495,22 +483,12 @@ public shared class CompositorScene {
             return false
         }
 
-        ActiveWidth = VulkanCapsuleProtocol.DesktopWidth
-        ActiveHeight = VulkanCapsuleProtocol.DesktopHeight
-        if interactive && reqWidth >= 640U && reqHeight >= 480U && reqWidth <= 4096U && reqHeight <= 2160U {
-            let candidateBytes = ((uint64(reqWidth) * 4UL * uint64(reqHeight)) + 4095UL) & 0xFFFFFFFFFFFFF000UL
-            if candidateBytes <= MaxSwapchainBytes {
-                ActiveWidth = reqWidth
-                ActiveHeight = reqHeight
-            }
-        }
+        ComputeTargetDisplayGeometry(reqWidth, reqHeight, out var targetW, out var targetH, out var targetScale)
+        ActiveWidth = targetW
+        ActiveHeight = targetH
         ActiveStrideBytes = ActiveWidth * 4U
         ActiveByteLength = ((uint64(ActiveStrideBytes) * uint64(ActiveHeight)) + 4095UL) & 0xFFFFFFFFFFFFF000UL
-        UiScale = if interactive && ActiveWidth >= 1920U {
-            2U
-        } else {
-            1U
-        }
+        UiScale = targetScale
         CursorX = if interactive {
             ActiveWidth / 2U
         } else {
@@ -521,6 +499,7 @@ public shared class CompositorScene {
         } else {
             0U
         }
+        _damage.Reset(ActiveWidth, ActiveHeight)
         MarkFullScreenDirty()
 
         var mapped uint64 = 0UL
@@ -1163,7 +1142,7 @@ public shared class CompositorScene {
         outDmaCmds = 0UL
         outLastCycles = LastFrameCycles
         let backIdx = int32(CompositedFrames & 1UL)
-        if _bufDirtyValid[backIdx] == 0U {
+        if _damage.GetRectCount(backIdx) == 0 {
             return SipServiceProtocol.RpcOk
         }
         var tlVal uint64 = 0UL
@@ -1515,7 +1494,7 @@ public shared class CompositorScene {
         return SipServiceProtocol.RpcOk
     }
 
-    /// Records the clipped deterministic multi-window desktop scene command stream for the active dirty scissor, submits it to GPU.VK, and presents the scanout rectangle.
+    /// Records the clipped multi-rect deterministic desktop scene command stream for all active damage rects, submits it to GPU.VK, and presents scanout updates.
     /// @param presentFlags Present flags passed to VkOpPresentScanout.
     /// @param outFrameSeq Receives the updated frame sequence number.
     /// @param outFrameHash Receives the 64-bit FNV-1a desktop frame digest, or 0 when PresentFlagSkipHash is set.
@@ -1546,29 +1525,188 @@ public shared class CompositorScene {
             _scanoutImg1
         }
 
-        var scX0 uint32 = 0U
-        var scY0 uint32 = 0U
-        var scX1 uint32 = ActiveWidth
-        var scY1 uint32 = ActiveHeight
-        if _bufDirtyValid[backIdx] != 0U {
-            scX0 = _bufDirtyX0[backIdx]
-            scY0 = _bufDirtyY0[backIdx]
-            scX1 = _bufDirtyX1[backIdx]
-            scY1 = _bufDirtyY1[backIdx]
+        var rectCount = _damage.GetRectCount(backIdx)
+        var ux0 uint32 = 0U
+        var uy0 uint32 = 0U
+        var ux1 uint32 = ActiveWidth
+        var uy1 uint32 = ActiveHeight
+        var summedArea uint64 = uint64(ActiveWidth) * uint64(ActiveHeight)
+        var isFull = true
+        if rectCount > 0 {
+            isFull = _damage.IsFullScreen(backIdx)
+            _damage.GetUnionBounds(backIdx, out ux0, out uy0, out ux1, out uy1, out summedArea)
+        } else {
+            rectCount = 1
         }
-        let dirtyW = scX1 - scX0
-        let dirtyH = scY1 - scY0
-        let isFull = scX0 == 0U && scY0 == 0U && dirtyW == ActiveWidth && dirtyH == ActiveHeight
+        let unionW = ux1 - ux0
+        let unionH = uy1 - uy0
+        let unionArea = uint64(unionW) * uint64(unionH)
 
         var cursor uint64 = 0UL
-        if InteractiveMode {
-            cursor = VulkanCapsuleProtocol.WriteCmdBeginRendering(
-                _cmdBufAddr,
-                cursor,
-                targetImgId,
+        var useMultiScissor = InteractiveMode && rectCount > 1
+        let beginLoadOp = if !InteractiveMode && isFull {
+            1U
+        } else {
+            0U
+        }
+        let beginClearColor = if InteractiveMode {
+            CompositorTheme.WallpaperTop()
+        } else {
+            0xFF141A24U
+        }
+        cursor = VulkanCapsuleProtocol.WriteCmdBeginRendering(
+            _cmdBufAddr,
+            cursor,
+            targetImgId,
+            beginLoadOp,
+            beginClearColor
+        )
+
+        if useMultiScissor {
+            var r int32 = 0
+            while r < rectCount {
+                if (cursor + 512UL) > CmdBufWriteLimit {
+                    useMultiScissor = false
+                    cursor = VulkanCapsuleProtocol.WriteCmdBeginRendering(
+                        _cmdBufAddr,
+                        0UL,
+                        targetImgId,
+                        beginLoadOp,
+                        beginClearColor
+                    )
+                    break
+                }
+                var rx0 uint32 = 0U
+                var ry0 uint32 = 0U
+                var rx1 uint32 = 0U
+                var ry1 uint32 = 0U
+                _damage.GetRect(backIdx, r, out rx0, out ry0, out rx1, out ry1)
+                RecordSceneForScissorRect(ref cursor, isFull, rx0, ry0, rx1, ry1)
+                r = r + 1
+            }
+        }
+        if !useMultiScissor {
+            RecordSceneForScissorRect(ref cursor, isFull, ux0, uy0, ux1, uy1)
+        }
+        cursor = VulkanCapsuleProtocol.WriteCmdEndRendering(_cmdBufAddr, cursor, 0U)
+
+        let waitVal = _timelineSeq
+        let renderSigVal = _timelineSeq + 1UL
+        let presentSigVal = _timelineSeq + 2UL
+        let waitSigPacked = (uint64(_gpuTimelineId) << 32) | uint64(_gpuTimelineId)
+
+        let subReply = gpu.Call(
+            VulkanCapsuleProtocol.VkOpSubmitCommandBuffer,
+            VulkanCapsuleProtocol.SubmitFlagSkipHash,
+            cursor << 32,
+            waitSigPacked,
+            waitVal,
+            renderSigVal
+        )
+        if subReply.Status != SipServiceProtocol.RpcOk {
+            return subReply.Status
+        }
+        _timelineSeq = renderSigVal
+
+        let imgFlags = (uint64(presentFlags) << 32) | uint64(targetImgId)
+        let skipHash = (presentFlags & VulkanCapsuleProtocol.PresentFlagSkipHash) != 0U
+        let perRectPresent = useMultiScissor && skipHash && (summedArea * 100UL) < (unionArea * 60UL)
+        var r1 uint64 = 0UL
+        var r2 uint64 = 0UL
+        if perRectPresent {
+            var pr int32 = 0
+            while pr < rectCount {
+                var px0 uint32 = 0U
+                var py0 uint32 = 0U
+                var px1 uint32 = 0U
+                var py1 uint32 = 0U
+                _damage.GetRect(backIdx, pr, out px0, out py0, out px1, out py1)
+                let isLast = (pr + 1) == rectCount
+                let sigVal = if isLast {
+                    presentSigVal
+                } else {
+                    0UL
+                }
+                let sigTl = if isLast {
+                    uint64(_gpuTimelineId)
+                } else {
+                    0UL
+                }
+                let pReply = gpu.Call(
+                    VulkanCapsuleProtocol.VkOpPresentScanout,
+                    0U,
+                    imgFlags,
+                    (uint64(py0) << 32) | uint64(px0),
+                    (uint64(py1 - py0) << 32) | uint64(px1 - px0),
+                    sigVal,
+                    sigTl
+                )
+                if pReply.Status != SipServiceProtocol.RpcOk {
+                    return pReply.Status
+                }
+                r1 = pReply.Res1
+                r2 = pReply.Res2
+                pr = pr + 1
+            }
+        } else {
+            let xyPacked = (uint64(uy0) << 32) | uint64(ux0)
+            let whPacked = (uint64(unionH) << 32) | uint64(unionW)
+            let presReply = gpu.Call(
+                VulkanCapsuleProtocol.VkOpPresentScanout,
                 0U,
-                CompositorTheme.WallpaperTop()
+                imgFlags,
+                xyPacked,
+                whPacked,
+                presentSigVal,
+                uint64(_gpuTimelineId)
             )
+            if presReply.Status != SipServiceProtocol.RpcOk {
+                return presReply.Status
+            }
+            r1 = presReply.Res1
+            r2 = presReply.Res2
+        }
+
+        _damage.ClearBuffer(backIdx)
+        if !isFull {
+            PartialDamageFrames = PartialDamageFrames + 1UL
+        }
+        _timelineSeq = presentSigVal
+        CompositedFrames = CompositedFrames + 1UL
+        if r1 != 0UL {
+            LastFrameHash = r1
+        }
+        LastPresentTsc = SipAbi.ReadTsc()
+        let elapsed = LastPresentTsc - tStart
+        LastFrameCycles = elapsed
+        if elapsed > MaxFrameCycles {
+            MaxFrameCycles = elapsed
+        }
+        outFrameSeq = CompositedFrames
+        outFrameHash = r1
+        outDmaCmds = r2
+        outTimelineVal = SipAbi.ReadU64(_timelineAddr + 0x00UL)
+        return SipServiceProtocol.RpcOk
+    }
+
+    /// Emits all clipped background, window chrome, surface, overlay, cursor, and brightness commands for one scissor rectangle.
+    /// @param cursor Current command buffer write cursor.
+    /// @param isFull True when the entire frame is being repainted.
+    /// @param scX0 Inclusive scissor left X coordinate.
+    /// @param scY0 Inclusive scissor top Y coordinate.
+    /// @param scX1 Exclusive scissor right X coordinate.
+    /// @param scY1 Exclusive scissor bottom Y coordinate.
+    private func RecordSceneForScissorRect(
+        ref cursor uint64,
+        isFull bool,
+        scX0 uint32,
+        scY0 uint32,
+        scX1 uint32,
+        scY1 uint32
+    ) void {
+        let dirtyW = scX1 - scX0
+        let dirtyH = scY1 - scY0
+        if InteractiveMode {
             if (cursor + 24UL) <= CmdBufWriteLimit {
                 cursor = VulkanCapsuleProtocol.WriteCmdSetScissor(_cmdBufAddr, cursor, scX0, scY0, dirtyW, dirtyH)
             }
@@ -1605,10 +1743,7 @@ public shared class CompositorScene {
             }
         } else {
             let bgColor = 0xFF141A24U
-            if isFull {
-                cursor = VulkanCapsuleProtocol.WriteCmdBeginRendering(_cmdBufAddr, cursor, targetImgId, 1U, bgColor)
-            } else {
-                cursor = VulkanCapsuleProtocol.WriteCmdBeginRendering(_cmdBufAddr, cursor, targetImgId, 0U, bgColor)
+            if !isFull && (cursor + 32UL) <= CmdBufWriteLimit {
                 cursor = VulkanCapsuleProtocol.WriteCmdClearColorRect(
                     _cmdBufAddr,
                     cursor,
@@ -1910,64 +2045,6 @@ public shared class CompositorScene {
                 VulkanCapsuleProtocol.VkGradFlagAlphaBlend
             )
         }
-        cursor = VulkanCapsuleProtocol.WriteCmdEndRendering(_cmdBufAddr, cursor, 0U)
-
-        let waitVal = _timelineSeq
-        let renderSigVal = _timelineSeq + 1UL
-        let presentSigVal = _timelineSeq + 2UL
-        let waitSigPacked = (uint64(_gpuTimelineId) << 32) | uint64(_gpuTimelineId)
-
-        let subReply = gpu.Call(
-            VulkanCapsuleProtocol.VkOpSubmitCommandBuffer,
-            VulkanCapsuleProtocol.SubmitFlagSkipHash,
-            cursor << 32,
-            waitSigPacked,
-            waitVal,
-            renderSigVal
-        )
-        if subReply.Status != SipServiceProtocol.RpcOk {
-            return subReply.Status
-        }
-        _timelineSeq = renderSigVal
-
-        let imgFlags = (uint64(presentFlags) << 32) | uint64(targetImgId)
-        let xyPacked = (uint64(scY0) << 32) | uint64(scX0)
-        let whPacked = (uint64(dirtyH) << 32) | uint64(dirtyW)
-        let presReply = gpu.Call(
-            VulkanCapsuleProtocol.VkOpPresentScanout,
-            0U,
-            imgFlags,
-            xyPacked,
-            whPacked,
-            presentSigVal,
-            uint64(_gpuTimelineId)
-        )
-        if presReply.Status != SipServiceProtocol.RpcOk {
-            return presReply.Status
-        }
-        let r1 = presReply.Res1
-        let r2 = presReply.Res2
-
-        _bufDirtyValid[backIdx] = 0U
-        if !isFull {
-            PartialDamageFrames = PartialDamageFrames + 1UL
-        }
-        _timelineSeq = presentSigVal
-        CompositedFrames = CompositedFrames + 1UL
-        if r1 != 0UL {
-            LastFrameHash = r1
-        }
-        LastPresentTsc = SipAbi.ReadTsc()
-        let elapsed = LastPresentTsc - tStart
-        LastFrameCycles = elapsed
-        if elapsed > MaxFrameCycles {
-            MaxFrameCycles = elapsed
-        }
-        outFrameSeq = CompositedFrames
-        outFrameHash = r1
-        outDmaCmds = r2
-        outTimelineVal = SipAbi.ReadU64(_timelineAddr + 0x00UL)
-        return SipServiceProtocol.RpcOk
     }
 
     /// Normalizes all active non-chromeless window Z-order values to 1..N while preserving relative stacking order.
@@ -2024,60 +2101,248 @@ public shared class CompositorScene {
 
     /// Marks the full active desktop dirty on both double-buffered scanout images.
     public func MarkFullScreenDirty() void {
-        var b int32 = 0
-        while b < 2 {
-            _bufDirtyValid[b] = 1U
-            _bufDirtyX0[b] = 0U
-            _bufDirtyY0[b] = 0U
-            _bufDirtyX1[b] = ActiveWidth
-            _bufDirtyY1[b] = ActiveHeight
-            b = b + 1
-        }
+        _damage.MarkFullScreen()
     }
 
-    /// Clamps and unions a screen-space dirty rectangle into both double-buffered scanout damage bounding boxes.
+    /// Clamps and records a screen-space dirty rectangle into both double-buffered scanout damage lists.
     /// @param inX0 Left X coordinate.
     /// @param inY0 Top Y coordinate.
     /// @param inX1 Exclusive right X coordinate.
     /// @param inY1 Exclusive bottom Y coordinate.
     private func MarkRectDirty(inX0 uint32, inY0 uint32, inX1 uint32, inY1 uint32) void {
-        let x0 = inX0
-        let y0 = inY0
-        var x1 = inX1
-        var y1 = inY1
-        if x1 > ActiveWidth {
-            x1 = ActiveWidth
-        }
-        if y1 > ActiveHeight {
-            y1 = ActiveHeight
-        }
-        if x0 >= x1 || y0 >= y1 {
-            return
-        }
-        var b int32 = 0
-        while b < 2 {
-            if _bufDirtyValid[b] == 0U {
-                _bufDirtyValid[b] = 1U
-                _bufDirtyX0[b] = x0
-                _bufDirtyY0[b] = y0
-                _bufDirtyX1[b] = x1
-                _bufDirtyY1[b] = y1
+        _damage.MarkRect(inX0, inY0, inX1, inY1)
+    }
+
+    /// Computes clamped scanout resolution and integer HiDPI scale factor from a reported physical display size.
+    /// @param reqWidth Reported physical display width in pixels.
+    /// @param reqHeight Reported physical display height in pixels.
+    /// @param outWidth Receives clamped active scanout width.
+    /// @param outHeight Receives clamped active scanout height.
+    /// @param outScale Receives integer HiDPI UI scale factor (`1` or `2`).
+    private func ComputeTargetDisplayGeometry(
+        reqWidth uint32,
+        reqHeight uint32,
+        out outWidth uint32,
+        out outHeight uint32,
+        out outScale uint32
+    ) void {
+        outWidth = VulkanCapsuleProtocol.DesktopWidth
+        outHeight = VulkanCapsuleProtocol.DesktopHeight
+        if InteractiveMode && reqWidth >= 640U && reqHeight >= 480U {
+            let clampedW = if reqWidth > 4096U {
+                4096U
             } else {
-                if x0 < _bufDirtyX0[b] {
-                    _bufDirtyX0[b] = x0
-                }
-                if y0 < _bufDirtyY0[b] {
-                    _bufDirtyY0[b] = y0
-                }
-                if x1 > _bufDirtyX1[b] {
-                    _bufDirtyX1[b] = x1
-                }
-                if y1 > _bufDirtyY1[b] {
-                    _bufDirtyY1[b] = y1
-                }
+                reqWidth
             }
-            b = b + 1
+            let clampedH = if reqHeight > 2160U {
+                2160U
+            } else {
+                reqHeight
+            }
+            let candidateBytes = ((uint64(clampedW) * 4UL * uint64(clampedH)) + 4095UL) & 0xFFFFFFFFFFFFF000UL
+            if candidateBytes <= MaxSwapchainBytes {
+                outWidth = clampedW
+                outHeight = clampedH
+            }
         }
+        outScale = if InteractiveMode && outWidth >= 1920U {
+            2U
+        } else {
+            1U
+        }
+    }
+
+    /// Queries `GPU.VK` for live display geometry changes and rebuilds scanout assets when resolution or scale changed.
+    /// @returns True when active display dimensions or scale factor changed.
+    public func SyncDisplayFromGpu() bool {
+        let gpu = _gpuSession
+        if !InteractiveMode || gpu == nil {
+            return false
+        }
+        let dReply = gpu.Call(VulkanCapsuleProtocol.VkOpQueryDisplayInfo)
+        if dReply.Status != SipServiceProtocol.RpcOk {
+            return false
+        }
+        let dW = uint32(dReply.Res0 & 0xFFFFFFFFUL)
+        let dH = uint32(dReply.Res0 >> 32)
+        let rate = uint32(dReply.Res1 >> 32)
+        let count = uint32((dReply.Res1 >> 16) & 0xFFFFUL)
+        if rate > 0U {
+            RefreshMilliHz = rate
+        }
+        DisplayCount = if count > 0U {
+            count
+        } else {
+            1U
+        }
+        if dW == 0U || dH == 0U {
+            return false
+        }
+        ComputeTargetDisplayGeometry(dW, dH, out var targetW, out var targetH, out var targetScale)
+        if targetW == ActiveWidth && targetH == ActiveHeight && targetScale == UiScale {
+            return false
+        }
+        return ApplyDisplayGeometryChange(targetW, targetH, targetScale, true)
+    }
+
+    /// Reallocates scanout, cursor, font atlas, and wallpaper VMOs for new dimensions and notifies windows and `UI.SHELL`.
+    /// @param newW New active desktop width in pixels.
+    /// @param newH New active desktop height in pixels.
+    /// @param newScale New integer HiDPI scale factor.
+    /// @param registerOnGpu True to register the rebuilt assets on the active `GPU.VK` session immediately.
+    /// @returns True when resources rebuilt cleanly.
+    private func ApplyDisplayGeometryChange(newW uint32, newH uint32, newScale uint32, registerOnGpu bool) bool {
+        let newStride = newW * 4U
+        let newBytes = ((uint64(newStride) * uint64(newH)) + 4095UL) & 0xFFFFFFFFFFFFF000UL
+        var nextScan0 uint64 = 0UL
+        var nextScan1 uint64 = 0UL
+        if SipAbi.VmoCreate(newBytes, out nextScan0) != 0L || SipAbi.VmoCreate(newBytes, out nextScan1) != 0L {
+            if nextScan0 != 0UL {
+                let _ = SipAbi.CapRevoke(nextScan0, 1UL)
+            }
+            if nextScan1 != 0UL {
+                let _ = SipAbi.CapRevoke(nextScan1, 1UL)
+            }
+            return false
+        }
+
+        if _scanoutImg0 != 0U {
+            UnregisterGpuImageBestEffort(_scanoutImg0)
+            _scanoutImg0 = 0U
+        }
+        if _scanoutImg1 != 0U {
+            UnregisterGpuImageBestEffort(_scanoutImg1)
+            _scanoutImg1 = 0U
+        }
+        if _cursorGpuImg != 0U {
+            UnregisterGpuImageBestEffort(_cursorGpuImg)
+            _cursorGpuImg = 0U
+        }
+        if _fontAtlasGpuImg != 0U {
+            UnregisterGpuImageBestEffort(_fontAtlasGpuImg)
+            _fontAtlasGpuImg = 0U
+        }
+        if _wallpaperGpuImg != 0U {
+            UnregisterGpuImageBestEffort(_wallpaperGpuImg)
+            _wallpaperGpuImg = 0U
+        }
+        if _scanoutVmo0 != 0UL {
+            let _ = SipAbi.CapRevoke(_scanoutVmo0, 1UL)
+        }
+        if _scanoutVmo1 != 0UL {
+            let _ = SipAbi.CapRevoke(_scanoutVmo1, 1UL)
+        }
+        if _cursorVmo != 0UL {
+            let _ = SipAbi.CapRevoke(_cursorVmo, 1UL)
+            _cursorVmo = 0UL
+        }
+        if _fontAtlasVmo != 0UL {
+            let _ = SipAbi.CapRevoke(_fontAtlasVmo, 1UL)
+            _fontAtlasVmo = 0UL
+        }
+        if _wallpaperVmo != 0UL {
+            let _ = SipAbi.CapRevoke(_wallpaperVmo, 1UL)
+            _wallpaperVmo = 0UL
+        }
+
+        _scanoutVmo0 = nextScan0
+        _scanoutVmo1 = nextScan1
+        ActiveWidth = newW
+        ActiveHeight = newH
+        ActiveStrideBytes = newStride
+        ActiveByteLength = newBytes
+        UiScale = newScale
+        _damage.Reset(ActiveWidth, ActiveHeight)
+
+        if CursorX >= ActiveWidth {
+            CursorX = ActiveWidth - 1U
+        }
+        if CursorY >= ActiveHeight {
+            CursorY = ActiveHeight - 1U
+        }
+
+        if InteractiveMode {
+            let _ = CreateCursorSpriteVmo()
+            let _ = CompositorFontAtlas.CreateAtlasVmo(UiScale, out _fontAtlasVmo)
+            let _ = CreateWallpaperVmo()
+        }
+
+        if registerOnGpu && _gpuSession != nil {
+            let _ = RegisterScanoutVmo(_scanoutVmo0, out _scanoutImg0)
+            let _ = RegisterScanoutVmo(_scanoutVmo1, out _scanoutImg1)
+            if _cursorVmo != 0UL {
+                let _ = RegisterCursorVmo(out _cursorGpuImg)
+            }
+            if _fontAtlasVmo != 0UL {
+                let _ = RegisterFontAtlasVmo(out _fontAtlasGpuImg)
+            }
+            if _wallpaperVmo != 0UL {
+                let _ = RegisterWallpaperVmo(out _wallpaperGpuImg)
+            }
+        }
+
+        var w int32 = 0
+        while w < WindowCapacity {
+            if _winActive[w] != 0U {
+                let st = CompositorLayoutEngine.GetWindowState(w)
+                if st == VulkanCapsuleProtocol.WindowStateMaximized {
+                    CompositorLayoutEngine.ComputeMaximizedRect(
+                        _winFlags[w],
+                        out var mx,
+                        out var my,
+                        out var mw,
+                        out var mh
+                    )
+                    _winX[w] = mx
+                    _winY[w] = my
+                    _winW[w] = mw
+                    _winH[w] = mh
+                } else if st == VulkanCapsuleProtocol.WindowStateFullscreen {
+                    _winX[w] = 0U
+                    _winY[w] = 0U
+                    _winW[w] = ActiveWidth
+                    _winH[w] = ActiveHeight
+                } else {
+                    if _winW[w] > ActiveWidth {
+                        _winW[w] = ActiveWidth
+                    }
+                    if _winH[w] > ActiveHeight {
+                        _winH[w] = ActiveHeight
+                    }
+                    if _winX[w] >= ActiveWidth {
+                        _winX[w] = if ActiveWidth > 64U {
+                            ActiveWidth - 64U
+                        } else {
+                            0U
+                        }
+                    }
+                    if _winY[w] >= ActiveHeight {
+                        _winY[w] = if ActiveHeight > 32U {
+                            ActiveHeight - 32U
+                        } else {
+                            0U
+                        }
+                    }
+                }
+                CompositorEventHub.Enqueue(
+                    _winOwner[w],
+                    _winId[w],
+                    VulkanCapsuleProtocol.CompEventResized,
+                    _winW[w],
+                    _winH[w],
+                    UiScale,
+                    0U
+                )
+            }
+            w = w + 1
+        }
+        CompositorWorkspaceManager.EmitShellAction(
+            VulkanCapsuleProtocol.ShellActionDisplayChanged,
+            (ActiveHeight << 16) | (ActiveWidth & 0xFFFFU),
+            UiScale
+        )
+        MarkFullScreenDirty()
+        return true
     }
 
     /// Marks the full outer chrome and client surface rectangle of window <paramref name="slot"/> dirty on both scanout buffers.
@@ -2195,6 +2460,12 @@ public shared class CompositorScene {
         var dH uint32 = 0U
         if !ConnectGpuSessionAndQueryDisplay(out dW, out dH) {
             return false
+        }
+        if isReconnect && InteractiveMode && dW > 0U && dH > 0U {
+            ComputeTargetDisplayGeometry(dW, dH, out var targetW, out var targetH, out var targetScale)
+            if targetW != ActiveWidth || targetH != ActiveHeight || targetScale != UiScale {
+                let _ = ApplyDisplayGeometryChange(targetW, targetH, targetScale, false)
+            }
         }
         return RegisterAllResourcesOnActiveGpuSession(isReconnect)
     }
