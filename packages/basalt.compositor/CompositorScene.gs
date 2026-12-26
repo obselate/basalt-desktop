@@ -1792,8 +1792,29 @@ public shared class CompositorScene {
                     )
                 }
             }
+            if InteractiveMode && CompositorInlineChrome.IsSharedTitleBar(winFlags) {
+                CompositorInlineChrome.EmitSharedTitleBarOverlay(
+                    _cmdBufAddr,
+                    ref cursor,
+                    CmdBufWriteLimit,
+                    _fontAtlasGpuImg,
+                    wx,
+                    wy,
+                    ww,
+                    wh,
+                    winFlags,
+                    FocusedWindowId == _winId[slot],
+                    scX0,
+                    scY0,
+                    scX1,
+                    scY1,
+                    UiScale
+                )
+            }
             if InteractiveMode && CompositorWorkspaceManager.GetBlockingModalSlot(slot) >= 0 {
-                let dimY = if !CompositorInlineChrome.IsServerFrameless(winFlags) && wy >= titleBarH {
+                let serverTop = !CompositorInlineChrome.IsServerFrameless(winFlags) &&
+                    !CompositorInlineChrome.IsSharedTitleBar(winFlags)
+                let dimY = if serverTop && wy >= titleBarH {
                     wy - titleBarH
                 } else {
                     wy
@@ -2074,7 +2095,7 @@ public shared class CompositorScene {
             2U
         }
         let chromeTop = if InteractiveMode {
-            CompositorInlineChrome.TitleBarH(UiScale) + borderPx
+            CompositorInlineChrome.ChromeTopPx(_winFlags[slot], UiScale)
         } else {
             20U
         }

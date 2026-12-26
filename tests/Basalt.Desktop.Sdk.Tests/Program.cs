@@ -269,6 +269,8 @@ namespace Basalt.Desktop.Sdk.Tests
 
             Assert(BasaltDesktopWire.CenterCoord(1024U, 420U) == 302U, "CenterCoord normal mismatch");
             Assert(BasaltDesktopWire.CenterCoord(300U, 420U) == 0U, "CenterCoord underflow clamp mismatch");
+            Assert(BasaltDesktopWire.TitleBarHeight(1U) == 26U && BasaltDesktopWire.TitleBarHeight(2U) == 52U, "TitleBarHeight mismatch");
+            Assert(BasaltDesktopWire.SharedTitleBarLeftInset(1U) == 26U && BasaltDesktopWire.SharedTitleBarRightInset(1U) == 76U && BasaltDesktopWire.SharedTitleBarRightInset(2U, hasAlwaysOnTop: true) == 200U, "SharedTitleBar insets mismatch");
 
             ulong tagStr = BasaltDesktopWire.ComputeAppGroupTag("Basalt.Files");
             byte[] tagBytes = Encoding.ASCII.GetBytes("basalt.files");

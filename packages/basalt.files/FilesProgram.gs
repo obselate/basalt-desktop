@@ -76,13 +76,23 @@ public class FilesApp {
             280U
         }
         var optWin BasaltWindow? = nil
-        if desktop.CreateWindow(96U, 72U, winW, winH, 21U, out optWin, 0U, "Files") != SipServiceProtocol.RpcOk ||
+        if desktop.CreateWindow(
+            96U,
+            72U,
+            winW,
+            winH,
+            21U,
+            out optWin,
+            VulkanCapsuleProtocol.WindowFlagSharedTitleBar,
+            "Files"
+        ) != SipServiceProtocol.RpcOk ||
             optWin == nil {
             desktop.Dispose()
             return 4
         }
         let win BasaltWindow = optWin
         let _ = win.SetRelation(0U, BasaltDesktopWire.ComputeAppGroupTag("basalt.files"), false)
+        SyncSharedTitleBarRegion(win, scale)
         _model.Initialize(app.AppFs)
         Render(win, scale)
 
@@ -110,6 +120,7 @@ public class FilesApp {
                     }
                     if ev.Width >= 200U && ev.Height >= 160U {
                         let _ = win.Resize(ev.Width, ev.Height)
+                        SyncSharedTitleBarRegion(win, scale)
                         dirty = true
                     }
                 } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
@@ -227,6 +238,21 @@ public class FilesApp {
         return false
     }
 
+    /// Registers the compact right-aligned toolbar buttons inside the shared title-bar strip.
+    /// @param win Active Files window.
+    /// @param s HiDPI scale factor.
+    private func SyncSharedTitleBarRegion(win BasaltWindow, s uint32) void {
+        let headerH = BasaltDesktopWire.TitleBarHeight(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        let toolbarW = 212U * s
+        if win.Width <= (rightInset + toolbarW + (120U * s)) {
+            let _ = win.SetSharedTitleBarRegion(0U, 0U, 0U, 0U)
+            return
+        }
+        let tbX = win.Width - rightInset - toolbarW
+        let _ = win.SetSharedTitleBarRegion(uint16(tbX), 0U, uint16(toolbarW), uint16(headerH))
+    }
+
     /// Processes a pointer click in the toolbar or file list without unsigned underflow.
     /// @param fs Optional scoped filesystem facade.
     /// @param win Active Files window.
@@ -235,11 +261,13 @@ public class FilesApp {
     /// @param y Window-local pointer Y coordinate.
     /// @returns True when the surface needs repaint.
     private func HandlePointerDown(fs BasaltFs?, win BasaltWindow, s uint32, x uint32, y uint32) bool {
-        let headerH = 30U * s
+        let headerH = BasaltDesktopWire.TitleBarHeight(s)
         if y < headerH {
             let w = win.Width
-            if w > (244U * s) {
-                let tbX = w - (232U * s)
+            let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+            let toolbarW = 212U * s
+            if w > (rightInset + toolbarW + (120U * s)) {
+                let tbX = w - rightInset - toolbarW
                 if x >= tbX && x < (tbX + (44U * s)) {
                     _model.GoUp(fs)
                     return true
@@ -249,12 +277,12 @@ public class FilesApp {
                     _promptLen = 0
                     return true
                 }
-                if x >= (tbX + (120U * s)) && x < (tbX + (188U * s)) {
+                if x >= (tbX + (120U * s)) && x < (tbX + (182U * s)) {
                     _promptMode = PromptNewDir
                     _promptLen = 0
                     return true
                 }
-                if x >= (tbX + (192U * s)) && x < (tbX + (224U * s)) {
+                if x >= (tbX + (186U * s)) && x < (tbX + toolbarW) {
                     _model.Refresh(fs)
                     return true
                 }
@@ -285,7 +313,10 @@ public class FilesApp {
         let w = win.Width
         let h = win.Height
         let pad = 10U * s
-        let headerH = 30U * s
+        let headerH = BasaltDesktopWire.TitleBarHeight(s)
+        let titleLeft = BasaltDesktopWire.SharedTitleBarLeftInset(s) + (2U * s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        let toolbarW = 212U * s
         let footerH = 24U * s
         let bodyBot = if h > footerH {
             h - footerH
@@ -298,55 +329,55 @@ public class FilesApp {
         win.FillRect(0U, headerH - s, w, s, _theme.Border)
         BasaltDesktopIcons.DrawGlyph(
             win,
-            int32(pad),
-            int32(8U * s),
+            int32(titleLeft),
+            int32(6U * s),
             14U * s,
             BasaltGlyphKind.Storage,
             _theme.AccentCopper
         )
         BasaltDesktopCanvas.DrawTextAa(
             win,
-            int32(pad + (19U * s)),
-            int32(11U * s),
+            int32(titleLeft + (18U * s)),
+            int32(8U * s),
             _model.PathBuf,
             0,
             _model.PathLen,
             _theme.AccentCopper,
             s
         )
-        if w > (244U * s) {
-            let tbX = w - (232U * s)
+        if w > (rightInset + toolbarW + (120U * s)) {
+            let tbX = w - rightInset - toolbarW
             BasaltDesktopIcons.DrawGlyph(
                 win,
                 int32(tbX),
-                int32(8U * s),
+                int32(6U * s),
                 13U * s,
                 BasaltGlyphKind.Back,
                 _theme.TextMuted
             )
-            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (16U * s)), int32(11U * s), "Up", _theme.TextMuted, s)
+            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (16U * s)), int32(8U * s), "Up", _theme.TextMuted, s)
             BasaltDesktopIcons.DrawGlyph(
                 win,
                 int32(tbX + (48U * s)),
-                int32(8U * s),
+                int32(6U * s),
                 13U * s,
                 BasaltGlyphKind.Plus,
                 _theme.TextMuted
             )
-            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (64U * s)), int32(11U * s), "File", _theme.TextMuted, s)
+            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (64U * s)), int32(8U * s), "File", _theme.TextMuted, s)
             BasaltDesktopIcons.DrawGlyph(
                 win,
                 int32(tbX + (120U * s)),
-                int32(8U * s),
+                int32(6U * s),
                 13U * s,
                 BasaltGlyphKind.Folder,
                 _theme.AccentCopper
             )
-            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (136U * s)), int32(11U * s), "Dir", _theme.TextMuted, s)
+            BasaltDesktopCanvas.DrawTextAa(win, int32(tbX + (136U * s)), int32(8U * s), "Dir", _theme.TextMuted, s)
             BasaltDesktopIcons.DrawGlyph(
                 win,
-                int32(tbX + (198U * s)),
-                int32(8U * s),
+                int32(tbX + (192U * s)),
+                int32(6U * s),
                 13U * s,
                 BasaltGlyphKind.Refresh,
                 _theme.TextMuted

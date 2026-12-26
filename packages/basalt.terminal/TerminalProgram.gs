@@ -79,7 +79,16 @@ public class TerminalApp {
             280U
         }
         var optWin BasaltWindow? = nil
-        if desktop.CreateWindow(48U, 48U, winW, winH, 20U, out optWin, 0U, "Terminal") != SipServiceProtocol.RpcOk ||
+        if desktop.CreateWindow(
+            48U,
+            48U,
+            winW,
+            winH,
+            20U,
+            out optWin,
+            VulkanCapsuleProtocol.WindowFlagSharedTitleBar,
+            "Terminal"
+        ) != SipServiceProtocol.RpcOk ||
             optWin == nil {
             if shell != nil {
                 shell.Dispose()
@@ -93,6 +102,7 @@ public class TerminalApp {
         _tabCount = 0
         _activeTab = 0
         AddTab(app.AppFs)
+        SyncSharedTitleBarRegion(win, scale)
         Render(win, scale)
 
         var running = true
@@ -119,6 +129,7 @@ public class TerminalApp {
                     }
                     if ev.Width >= 240U && ev.Height >= 160U {
                         let _ = win.Resize(ev.Width, ev.Height)
+                        SyncSharedTitleBarRegion(win, scale)
                         dirty = true
                     }
                 } else if ev.Kind == VulkanCapsuleProtocol.CompEventPointerWheel {
@@ -157,6 +168,7 @@ public class TerminalApp {
                 }
             }
             if running && dirty {
+                SyncSharedTitleBarRegion(win, scale)
                 Render(win, scale)
             }
         }
@@ -221,6 +233,31 @@ public class TerminalApp {
         }
     }
 
+    /// Registers the active tab buttons and `+` button as the interactive shared title-bar region.
+    /// @param win Active terminal window.
+    /// @param s HiDPI scale factor.
+    private func SyncSharedTitleBarRegion(win BasaltWindow, s uint32) void {
+        let tabH = BasaltDesktopWire.TitleBarHeight(s)
+        let leftInset = BasaltDesktopWire.SharedTitleBarLeftInset(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        if win.Width <= (leftInset + rightInset) {
+            let _ = win.SetSharedTitleBarRegion(0U, 0U, 0U, 0U)
+            return
+        }
+        let availW = win.Width - leftInset - rightInset
+        let slotW = 58U * s
+        var wantedW = uint32(_tabCount) * slotW
+        if _tabCount < MaxTabs {
+            wantedW = wantedW + (20U * s)
+        }
+        let regW = if wantedW < availW {
+            wantedW
+        } else {
+            availW
+        }
+        let _ = win.SetSharedTitleBarRegion(uint16(leftInset), 0U, uint16(regW), uint16(tabH))
+    }
+
     /// Handles tab bar clicks (`Tab 1..N`, `[+]` new tab).
     /// @param fs Optional scoped filesystem facade.
     /// @param win Active terminal window.
@@ -229,14 +266,19 @@ public class TerminalApp {
     /// @param y Window-local pointer Y coordinate.
     /// @returns True when state changed.
     private func HandlePointerDown(fs BasaltFs?, win BasaltWindow, s uint32, x uint32, y uint32) bool {
-        let _ = win
-        let tabH = 26U * s
+        let tabH = BasaltDesktopWire.TitleBarHeight(s)
         if y >= tabH {
             return false
         }
-        let tabsStartX = 28U * s
+        let tabsStartX = BasaltDesktopWire.SharedTitleBarLeftInset(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        let maxTabsRight = if win.Width > rightInset {
+            win.Width - rightInset
+        } else {
+            0U
+        }
         let slotW = 58U * s
-        if x < tabsStartX {
+        if x < tabsStartX || x >= maxTabsRight {
             return false
         }
         let idx = int32((x - tabsStartX) / slotW)
@@ -391,16 +433,21 @@ public class TerminalApp {
         let pad = 10U * s
         win.FillSolid(_theme.TerminalBg)
 
-        let tabH = 26U * s
+        let tabH = BasaltDesktopWire.TitleBarHeight(s)
         win.FillRect(0U, 0U, w, tabH, _theme.HeaderBg)
         win.FillRect(0U, tabH - s, w, s, _theme.Border)
-        BasaltDesktopIcons.DrawAppIcon(win, int32(8U * s), int32(6U * s), 14U * s, BasaltAppIconKind.Terminal)
-        let tabsStartX = 28U * s
+        let tabsStartX = BasaltDesktopWire.SharedTitleBarLeftInset(s)
+        let rightInset = BasaltDesktopWire.SharedTitleBarRightInset(s, false)
+        let maxTabsRight = if w > rightInset {
+            w - rightInset
+        } else {
+            0U
+        }
         let slotW = 58U * s
         var t int32 = 0
         while t < _tabCount {
             let tx = tabsStartX + (uint32(t) * slotW)
-            if (tx + slotW) > w {
+            if (tx + slotW) > maxTabsRight {
                 break
             }
             var tLen int32 = 0
@@ -412,7 +459,7 @@ public class TerminalApp {
             BasaltDesktopCanvas.DrawTextAa(
                 win,
                 int32(tx),
-                int32(9U * s),
+                int32(8U * s),
                 _fmt,
                 0,
                 tLen,
@@ -427,7 +474,7 @@ public class TerminalApp {
         }
         if _tabCount < MaxTabs {
             let plusX = tabsStartX + (uint32(_tabCount) * slotW)
-            if (plusX + (18U * s)) < w {
+            if (plusX + (18U * s)) <= maxTabsRight {
                 BasaltDesktopIcons.DrawGlyph(
                     win,
                     int32(plusX),

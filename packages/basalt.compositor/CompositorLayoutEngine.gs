@@ -579,7 +579,7 @@ public shared class CompositorLayoutEngine {
             _winPreMaxW[slot] = ww
             _winPreMaxH[slot] = wh
             _winState[slot] = VulkanCapsuleProtocol.WindowStateMaximized
-            ComputeMaximizedRect(out var mx, out var my, out var mw, out var mh)
+            ComputeMaximizedRect(CompositorScene.GetWindowFlags(slot), out var mx, out var my, out var mw, out var mh)
             CompositorScene.SetWindowGeometryInternal(slot, mx, my, mw, mh, true)
             CompositorScene.NotifyStateChanged(slot, VulkanCapsuleProtocol.WindowStateMaximized)
             return SipServiceProtocol.RpcOk
@@ -638,7 +638,15 @@ public shared class CompositorLayoutEngine {
             }
             _winState[slot] = targetState
             EnsureSplitDefaults(ws)
-            ComputeSnapRect(ws, targetState, out var sx, out var sy, out var sw, out var sh)
+            ComputeSnapRect(
+                ws,
+                targetState,
+                CompositorScene.GetWindowFlags(slot),
+                out var sx,
+                out var sy,
+                out var sw,
+                out var sh
+            )
             CompositorScene.SetWindowGeometryInternal(slot, sx, sy, sw, sh, true)
             CompositorScene.NotifyStateChanged(slot, targetState)
             return SipServiceProtocol.RpcOk
@@ -661,7 +669,15 @@ public shared class CompositorLayoutEngine {
                     prev <= VulkanCapsuleProtocol
                     .WindowStateSnapBottomRight {
                     EnsureSplitDefaults(ws)
-                    ComputeSnapRect(ws, prev, out var rx, out var ry, out var rw, out var rh)
+                    ComputeSnapRect(
+                        ws,
+                        prev,
+                        CompositorScene.GetWindowFlags(slot),
+                        out var rx,
+                        out var ry,
+                        out var rw,
+                        out var rh
+                    )
                     CompositorScene.SetWindowGeometryInternal(slot, rx, ry, rw, rh, true)
                 } else {
                     CompositorScene.SetWindowGeometryInternal(
@@ -931,7 +947,11 @@ public shared class CompositorLayoutEngine {
                     }
                     let titleH = CompositorInlineChrome.TitleBarH(CompositorScene.UiScale)
                     _dragOffX = int32(fw / 2U)
-                    _dragOffY = -(int32(titleH / 2U))
+                    _dragOffY = if CompositorInlineChrome.IsSharedTitleBar(CompositorScene.GetWindowFlags(DragSlot)) {
+                        int32(titleH / 2U)
+                    } else {
+                        -(int32(titleH / 2U))
+                    }
                     let rawX = int32(px) - _dragOffX
                     let rawY = int32(py) - _dragOffY
                     let tx = if rawX < 0 {
@@ -1103,15 +1123,21 @@ public shared class CompositorLayoutEngine {
     }
 
     /// Computes full-display maximized client bounds filling display 0 including Inline title bar inset.
+    /// @param winFlags Window flag bitmask.
     /// @param outX Receives client left X coordinate.
     /// @param outY Receives client top Y coordinate.
     /// @param outW Receives client width.
     /// @param outH Receives client height.
-    private func ComputeMaximizedRect(out outX uint32, out outY uint32, out outW uint32, out outH uint32) void {
+    private func ComputeMaximizedRect(
+        winFlags uint32,
+        out outX uint32,
+        out outY uint32,
+        out outW uint32,
+        out outH uint32
+    ) void {
         let scale = CompositorScene.UiScale
         let border = CompositorInlineChrome.BorderPx(scale)
-        let titleH = CompositorInlineChrome.TitleBarH(scale)
-        let chromeTop = titleH + border
+        let chromeTop = CompositorInlineChrome.ChromeTopPx(winFlags, scale)
         outX = border
         outY = chromeTop
         outW = if CompositorScene.ActiveWidth > ((border * 2U) + 64U) {
@@ -1129,6 +1155,7 @@ public shared class CompositorLayoutEngine {
     /// Computes client coordinates for a Flush split half or quadrant sharing a single hairline divider.
     /// @param ws Zero-based workspace identifier.
     /// @param state Snap state (`WindowStateSnapLeft` .. `WindowStateSnapBottomRight`).
+    /// @param winFlags Window flag bitmask.
     /// @param outX Receives client left X coordinate.
     /// @param outY Receives client top Y coordinate.
     /// @param outW Receives client width.
@@ -1136,6 +1163,7 @@ public shared class CompositorLayoutEngine {
     private func ComputeSnapRect(
         ws uint32,
         state uint32,
+        winFlags uint32,
         out outX uint32,
         out outY uint32,
         out outW uint32,
@@ -1146,7 +1174,12 @@ public shared class CompositorLayoutEngine {
         let scale = CompositorScene.UiScale
         let border = CompositorInlineChrome.BorderPx(scale)
         let titleH = CompositorInlineChrome.TitleBarH(scale)
-        let chromeTop = titleH + border
+        let chromeTop = CompositorInlineChrome.ChromeTopPx(winFlags, scale)
+        let botTop = if CompositorInlineChrome.IsSharedTitleBar(winFlags) {
+            border
+        } else {
+            titleH
+        }
         let sx = _splitX[idx]
         let syl = _splitYLeft[idx]
         let syr = _splitYRight[idx]
@@ -1198,7 +1231,7 @@ public shared class CompositorLayoutEngine {
         }
         if state == VulkanCapsuleProtocol.WindowStateSnapBottomLeft {
             outX = ux + border
-            outY = syl + titleH
+            outY = syl + botTop
             outW = if sx > (ux + (border * 2U) + 64U) {
                 sx - ux - (border * 2U)
             } else {
@@ -1227,7 +1260,7 @@ public shared class CompositorLayoutEngine {
             return
         }
         outX = sx
-        outY = syr + titleH
+        outY = syr + botTop
         outW = if (ux + uw) > (sx + border + 64U) {
             (ux + uw) - sx - border
         } else {
@@ -1250,7 +1283,15 @@ public shared class CompositorLayoutEngine {
                 if st >= VulkanCapsuleProtocol.WindowStateSnapLeft &&
                     st <= VulkanCapsuleProtocol
                     .WindowStateSnapBottomRight {
-                    ComputeSnapRect(ws, st, out var sx, out var sy, out var sw, out var sh)
+                    ComputeSnapRect(
+                        ws,
+                        st,
+                        CompositorScene.GetWindowFlags(s),
+                        out var sx,
+                        out var sy,
+                        out var sw,
+                        out var sh
+                    )
                     CompositorScene.SetWindowGeometryInternal(s, sx, sy, sw, sh, true)
                 }
             }
@@ -1418,10 +1459,11 @@ public shared class CompositorLayoutEngine {
         EnsureSplitDefaults(ws)
         PreviewValid = true
         PreviewAction = action
+        let dragFlags = CompositorScene.GetWindowFlags(DragSlot)
         if action == VulkanCapsuleProtocol.WindowActionMaximize {
-            ComputeMaximizedRect(out PreviewX, out PreviewY, out PreviewW, out PreviewH)
+            ComputeMaximizedRect(dragFlags, out PreviewX, out PreviewY, out PreviewW, out PreviewH)
         } else {
-            ComputeSnapRect(ws, action, out PreviewX, out PreviewY, out PreviewW, out PreviewH)
+            ComputeSnapRect(ws, action, dragFlags, out PreviewX, out PreviewY, out PreviewW, out PreviewH)
         }
     }
 

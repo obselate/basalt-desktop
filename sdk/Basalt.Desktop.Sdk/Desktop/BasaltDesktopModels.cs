@@ -855,6 +855,23 @@ namespace Basalt.Desktop.Sdk
         public static uint CenterCoord(uint containerSpan, uint itemSpan)
             => containerSpan > itemSpan ? (containerSpan - itemSpan) / 2U : 0U;
 
+        /// <summary>Returns the Inline compositor title-bar height in pixels for <paramref name="uiScale"/>.</summary>
+        /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
+        /// <returns>Title-bar height in pixels (`26` at 1x, `52` at 2x).</returns>
+        public static uint TitleBarHeight(uint uiScale) => 26U * (uiScale >= 2U ? 2U : 1U);
+
+        /// <summary>Returns the left pixel inset reserved for the compositor Basalt window-menu symbol inside a shared title bar.</summary>
+        /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
+        /// <returns>Left inset in pixels (`26` at 1x, `52` at 2x).</returns>
+        public static uint SharedTitleBarLeftInset(uint uiScale) => 26U * (uiScale >= 2U ? 2U : 1U);
+
+        /// <summary>Returns the right pixel inset reserved for compositor window controls inside a shared title bar.</summary>
+        /// <param name="uiScale">Active integer HiDPI UI scale factor (`1` or `2`).</param>
+        /// <param name="hasAlwaysOnTop">True when the Always-on-top chevron button occupies a fourth slot.</param>
+        /// <returns>Right inset in pixels (`76` or `100` at 1x, doubled at 2x).</returns>
+        public static uint SharedTitleBarRightInset(uint uiScale, bool hasAlwaysOnTop = false)
+            => (hasAlwaysOnTop ? 100U : 76U) * (uiScale >= 2U ? 2U : 1U);
+
         /// <summary>Computes the canonical 64-bit FNV-1a lowercase ASCII application grouping tag for <paramref name="packageId"/>.</summary>
         /// <param name="packageId">ASCII package identifier (for example <c>"basalt.files"</c>).</param>
         /// <returns>64-bit lowercase FNV-1a digest, or 0 when null or empty.</returns>
